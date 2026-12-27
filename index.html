@@ -231,6 +231,10 @@
     .btn:hover { background: var(--secondary, rgba(128,128,128,0.1)); }
     .btn-primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
     .btn-primary:hover { opacity: 0.92; background: var(--primary); }
+
+    .btn-wa { background: #16a34a; color: #ffffff; border-color: #16a34a; }
+    .btn-wa:hover { background: #15803d; border-color: #15803d; }
+    .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; background:var(--secondary,rgba(128,128,128,0.12)); font-size:12px; font-weight:600; }
     .btn-danger { color: var(--error, #dc2626); border-color: rgba(220,38,38,0.3); }
     .btn-danger:hover { background: rgba(220,38,38,0.08); }
     .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
@@ -565,7 +569,10 @@
         </div>
         <div class="topbar-actions">
           <button id="syncPill" class="sync-pill no-print" onclick="onSyncPillClick()" title="حالة المزامنة السحابية"><span class="sync-dot"></span><span class="sync-text" id="syncPillText">محلي</span></button>
-          <select id="globalYear" class="no-print" style="width:auto;min-width:86px;padding:6px 10px;font-weight:700;" onchange="onGlobalYearChange(this.value)"></select>
+          <button id="topbarPdfBtn" class="btn btn-wa btn-sm no-print" onclick="openCurrentPagePdf()" title="إرسال هذه الصفحة PDF عبر واتساب" style="padding:7px 10px;">
+            <span style="font-size:14px;">📄</span><span class="hide-mobile">واتساب PDF</span>
+          </button>
+          <select id="globalYear" class="no-print" style="width:auto;min-width:80px;padding:6px 8px;font-weight:700;" onchange="onGlobalYearChange(this.value)"></select>
           <button class="btn btn-primary" onclick="openQuickAddMenu()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
             <span>إضافة</span>
@@ -649,6 +656,11 @@
     invTab: 'stock',
     profitTab: 'monthly',
     reportTab: 'yearly',
+    reportCityGov: '',
+    reportCity: '',
+    reportMetric: 'sales',
+    adminTab: 'reps',
+    waPhone: '',
     taxTab: 'invoice',
     searchCustomer: '',
     taxInv: {
@@ -659,6 +671,7 @@
       cashDiscount: 0,
       address: '',
       warehouse: 'الرئيسي',
+      phone: '',
       rows: []
     },
     calcA: { qty: 30, bonus: 1, netDisc: 20 },
@@ -848,35 +861,101 @@
     }
     return matrix;
   }
-  // Live inventory stock (verified +0 diff against جرد مخازن الشركه!)
+  function ensureMasterData() {
+    if (!DB) return;
+    if (!Array.isArray(DB.products)) DB.products = [];
+    if (!Array.isArray(DB.reps)) DB.reps = [];
+    if (!Array.isArray(DB.governorates)) DB.governorates = [];
+    if (!Array.isArray(DB.cities)) DB.cities = [];
+    if (!Array.isArray(DB.warehouses)) DB.warehouses = ['الرئيسي'];
+    if (!Array.isArray(DB.taxProducts)) DB.taxProducts = [];
+    if (!Array.isArray(DB.recipes)) DB.recipes = [];
+    if (!DB.cityMap || typeof DB.cityMap !== 'object') DB.cityMap = {};
+    // Ensure main warehouse is always present
+    if (!DB.warehouses.includes('الرئيسي')) DB.warehouses.unshift('الرئيسي');
+    // Ensure every rep has a warehouse option so deliveries/sales/stock work identically for ALL reps
+    for (const r of DB.reps) {
+      if (r.name && !DB.warehouses.includes(r.name)) DB.warehouses.push(r.name);
+      if (r.governorate && !DB.governorates.includes(r.governorate)) DB.governorates.push(r.governorate);
+    }
+    // Auto-populate cityMap (city -> governorate) from existing records without overwriting manual edits
+    const addCityGov = (city, gov) => {
+      const c = String(city || '').trim();
+      const g = String(gov || '').trim();
+      if (!c) return;
+      if (!DB.cities.includes(c)) DB.cities.push(c);
+      if (g && !DB.governorates.includes(g)) DB.governorates.push(g);
+      if (g && !DB.cityMap[c]) DB.cityMap[c] = g;
+    };
+    for (const c of DB.customers) addCityGov(c.city, c.governorate);
+    for (const s of DB.sales) addCityGov(s.city, s.governorate);
+    for (const k of DB.collections) addCityGov(k.city, k.governorate);
+    DB.cities.sort((a,b) => a.localeCompare(b, 'ar'));
+    DB.governorates.sort((a,b) => a.localeCompare(b, 'ar'));
+  }
+
+  function getListsPayload() {
+    return {
+      products: DB.products,
+      reps: DB.reps,
+      governorates: DB.governorates,
+      cities: DB.cities,
+      cityMap: DB.cityMap || {},
+      warehouses: DB.warehouses,
+      taxProducts: DB.taxProducts
+    };
+  }
+  function syncLists() {
+    enqueueSync('settings', 'lists', getListsPayload(), false);
+  }
+  function getStockWarehouses() {
+    const set = new Set(['الرئيسي']);
+    for (const w of (DB.warehouses || [])) if (w) set.add(w);
+    for (const r of (DB.reps || [])) if (r.name) set.add(r.name);
+    for (const m of (DB.stockMovements.repDeliveries || [])) set.add(m.rep || 'عبدالله');
+    return Array.from(set);
+  }
+  // Dynamic inventory stock across ALL warehouses & ALL reps (keeps exact +0 diff with Excel!)
   function computeStock() {
-    const main = {}, abd = {};
-    for (const p of DB.products) { main[p.key] = 0; abd[p.key] = 0; }
+    const emptyProdMap = () => {
+      const o = {};
+      for (const p of DB.products) o[p.key] = 0;
+      return o;
+    };
+    const whNames = getStockWarehouses();
+    const byWh = {};
+    for (const w of whNames) byWh[w] = emptyProdMap();
+    const main = byWh['الرئيسي'];
+
     for (const r of (DB.stockMovements.manufactured || [])) {
-      for (const k in r.items) if (k in main) main[k] += Number(r.items[k]) || 0;
+      const dest = (r.rep && byWh[r.rep]) ? byWh[r.rep] : main;
+      for (const k in r.items) if (k in dest) dest[k] += Number(r.items[k]) || 0;
     }
     for (const r of (DB.stockMovements.repDeliveries || [])) {
+      const targetName = r.rep || 'عبدالله';
+      if (!byWh[targetName]) byWh[targetName] = emptyProdMap();
       for (const k in r.items) {
         const v = Number(r.items[k]) || 0;
-        if (k in main) { main[k] -= v; abd[k] += v; }
+        if (k in main) { main[k] -= v; byWh[targetName][k] += v; }
       }
     }
     for (const r of (DB.stockMovements.samples || [])) {
+      const srcName = (r.rep && byWh[r.rep]) ? r.rep : 'الرئيسي';
       for (const k in r.items) {
         const v = Number(r.items[k]) || 0;
-        if (r.rep === 'عبدالله') { if (k in abd) abd[k] -= v; }
-        else { if (k in main) main[k] -= v; }
+        if (k in byWh[srcName]) byWh[srcName][k] -= v;
       }
     }
     for (const s of DB.sales) {
-      if (s.warehouse !== 'الرئيسي' && s.warehouse !== 'عبدالله') continue;
-      const target = (s.warehouse === 'عبدالله') ? abd : main;
+      if (!s.warehouse || !byWh[s.warehouse]) continue;
+      const target = byWh[s.warehouse];
       for (const p of DB.products) {
         const out = (Number(s.items[p.key]) || 0) + (Number(s.bonuses[p.key]) || 0);
         target[p.key] -= out;
       }
     }
-    return { main, abd };
+    const abd = byWh['عبدالله'] || emptyProdMap();
+    return { main, abd, byWh };
   }
   // Module4.bas live inventory profit
   function computeInventoryProfit() {
@@ -944,6 +1023,7 @@
     { id: 'manufacturing', label: 'التصنيع وحاسبة الخصم', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/>' },
     { id: 'reports', label: 'التقارير الشهرية', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>' },
     { group: 'الفواتير والإعدادات' },
+    { id: 'admin', label: 'المناديب والأصناف والمناطق', icon: '<path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>' },
     { id: 'taxinvoice', label: 'فاتورة ضريبية وعملاء', icon: '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>' },
     { id: 'sync', label: 'المزامنة السحابية', icon: '<path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z"/>' },
     { id: 'backup', label: 'البيانات والنسخ الاحتياطي', icon: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>' }
@@ -1015,6 +1095,12 @@
         <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openCustomerModal()">
           <span style="font-size:22px;">🏥</span><span>عميل / صيدلية جديدة</span>
         </button>
+        <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();navigate('admin');STATE.adminTab='reps';renderView();openRepModal()">
+          <span style="font-size:22px;">🛵</span><span>مندوب جديد</span>
+        </button>
+        <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();navigate('admin');STATE.adminTab='products';renderView();openProductModal()">
+          <span style="font-size:22px;">📦</span><span>صنف / منتج جديد</span>
+        </button>
       </div>
     `, `<button class="btn" onclick="closeModal()">إلغاء</button>`, true);
   }
@@ -1032,6 +1118,7 @@
       case 'profits': el.innerHTML = viewProfits(); break;
       case 'manufacturing': el.innerHTML = viewManufacturing(); break;
       case 'reports': el.innerHTML = viewReports(); break;
+      case 'admin': el.innerHTML = viewAdmin(); break;
       case 'taxinvoice': el.innerHTML = viewTaxInvoice(); break;
       case 'sync': el.innerHTML = viewCloudSync(); break;
       case 'backup': el.innerHTML = viewBackup(); break;
@@ -1259,6 +1346,7 @@
             <div class="card-sub">عدد الفواتير المطابقة: <strong class="tabular">${rows.length}</strong> • الإجمالي: <strong class="tabular text-ok">${fmt(totalSum)}</strong> ج.م</div>
           </div>
           <div class="row-flex">
+            <button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','sales')">📄 واتساب PDF</button>
             <button class="btn btn-sm" onclick="exportSalesCSV()">تصدير CSV</button>
             <button class="btn btn-primary" onclick="openSaleModal()">+ فاتورة جديدة</button>
           </div>
@@ -1320,6 +1408,7 @@
                 <td class="num-cell">${fmtPct(s.discount)}${s.cashDiscount ? ` <span class="muted">+${fmtPct(s.cashDiscount)}</span>` : ''}</td>
                 <td class="num-cell fw-800">${fmt(s.total)}</td>
                 <td style="white-space:nowrap;">
+                  <button class="btn btn-sm btn-wa" onclick="openWaPdfModal('sale','${esc(s.id)}')" title="إرسال الفاتورة PDF على واتساب للطباعة">واتساب PDF</button>
                   <button class="btn btn-sm" onclick="openSaleModal('${esc(s.id)}')">تعديل</button>
                   <button class="btn btn-sm btn-danger" onclick="deleteSale('${esc(s.id)}')">حذف</button>
                 </td>
@@ -1356,7 +1445,7 @@
         </div>
         <div class="grid grid-4">
           <div class="field"><label>المخزن</label><input id="sf_warehouse" list="dlWarehouses" value="${esc(s ? (s.warehouse||'الرئيسي') : 'الرئيسي')}" /></div>
-          <div class="field"><label>المدينة</label><input id="sf_city" list="dlCities" value="${esc(s ? s.city : '')}" /></div>
+          <div class="field"><label>المدينة / المركز</label><input id="sf_city" list="dlCities" value="${esc(s ? s.city : '')}" onchange="autoFillGovFromCity('sf_city','sf_gov')" /></div>
           <div class="field"><label>المحافظة</label><input id="sf_gov" list="dlGovs" value="${esc(s ? s.governorate : '')}" /></div>
           <div class="field"><label>رقم الفاتورة</label><input id="sf_invNo" value="${esc(s ? s.invoiceNo : '')}" /></div>
         </div>
@@ -1388,6 +1477,7 @@
       </form>
     `;
     openModal(s ? `تعديل فاتورة #${s.id}` : 'إضافة فاتورة مبيعات جديدة', body, `
+      ${editId ? `<button class="btn btn-wa" onclick="openWaPdfModal('sale','${esc(editId)}')">📄 واتساب PDF</button>` : ''}
       <button class="btn" onclick="closeModal()">إلغاء</button>
       <button class="btn btn-primary" onclick="saveSale(${editId ? `'${esc(editId)}'` : 'null'})">💾 حفظ الفاتورة</button>
     `);
@@ -1456,7 +1546,8 @@
     if (rec.warehouse && !DB.warehouses.includes(rec.warehouse)) DB.warehouses.push(rec.warehouse);
     if (rec.city && !DB.cities.includes(rec.city)) DB.cities.push(rec.city);
     if (rec.governorate && !DB.governorates.includes(rec.governorate)) DB.governorates.push(rec.governorate);
-    enqueueSync('settings', 'lists', { reps: DB.reps, governorates: DB.governorates, cities: DB.cities, warehouses: DB.warehouses, taxProducts: DB.taxProducts }, false);
+    if (rec.city && rec.governorate) DB.cityMap[rec.city] = rec.governorate;
+    syncLists();
     await saveDB();
     closeModal();
     renderView();
@@ -1499,6 +1590,7 @@
             <div class="card-sub">عدد الحركات: <strong class="tabular">${rows.length}</strong> • الإجمالي: <strong class="tabular text-ok">${fmt(totalSum)}</strong> ج.م</div>
           </div>
           <div class="row-flex">
+            <button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','collections')">📄 واتساب PDF</button>
             <button class="btn btn-sm" onclick="exportColsCSV()">تصدير CSV</button>
             <button class="btn btn-primary" onclick="openCollectionModal()">+ تسجيل تحصيل</button>
           </div>
@@ -1556,7 +1648,7 @@
         <div class="field"><label>التاريخ *</label><input id="cf_date" type="date" value="${esc(c?c.date:todayStr())}" /></div>
         <div class="field"><label>المندوب</label><input id="cf_rep" list="dlReps" value="${esc(c?c.rep:'')}" placeholder="اختياري (مثلاً عبدالله)" /></div>
         <div class="field"><label>رقم الفاتورة</label><input id="cf_inv" value="${esc(c?c.invoiceNo:'')}" /></div>
-        <div class="field"><label>المدينة</label><input id="cf_city" list="dlCities" value="${esc(c?c.city:'')}" /></div>
+        <div class="field"><label>المدينة / المركز</label><input id="cf_city" list="dlCities" value="${esc(c?c.city:'')}" onchange="autoFillGovFromCity('cf_city','cf_gov')" /></div>
         <div class="field"><label>المحافظة</label><input id="cf_gov" list="dlGovs" value="${esc(c?c.governorate:'')}" /></div>
       </div>
     `, `
@@ -1582,6 +1674,10 @@
       const idx = DB.collections.findIndex(x => eqId(x.id, editId));
       if (idx >= 0) DB.collections[idx] = rec;
     } else DB.collections.push(rec);
+    if (rec.city && !DB.cities.includes(rec.city)) DB.cities.push(rec.city);
+    if (rec.governorate && !DB.governorates.includes(rec.governorate)) DB.governorates.push(rec.governorate);
+    if (rec.city && rec.governorate) DB.cityMap[rec.city] = rec.governorate;
+    if (rec.rep && !DB.reps.some(r => r.name === rec.rep)) { DB.reps.push({ name: rec.rep, governorate: rec.governorate || '', phone: '' }); ensureMasterData(); syncLists(); }
     enqueueSync('collections', rec.id, rec, false);
     await saveDB();
     closeModal();
@@ -1633,6 +1729,7 @@
         <div class="row-flex no-print" style="margin-bottom:12px;">
           <button class="btn btn-primary btn-sm" onclick="openSaleModalWithCust('${esc(selected).replace(/'/g,"\\'")}')">+ فاتورة لهذا العميل</button>
           <button class="btn btn-sm" onclick="openCollectionModalWithCust('${esc(selected).replace(/'/g,"\\'")}')">+ تحصيل من العميل</button>
+          <button class="btn btn-wa btn-sm" onclick="openWaPdfModal('statement','${esc(selected).replace(/'/g,"\'")}')">📄 كشف حساب واتساب PDF</button>
           <button class="btn btn-sm" onclick="window.print()">🖨️ طباعة كشف الحساب</button>
         </div>
         <div class="grid grid-2">
@@ -1668,7 +1765,7 @@
       const list = names.map(n => ({ name: n, ...getCustomerBalance(n) })).sort((a,b) => b.balance - a.balance);
       body = `
         <div class="spacer"></div>
-        <h3 class="card-title" style="margin-bottom:10px;">أرصدة العملاء والمخازن (${list.length} عميل)</h3>
+        <div class="row-flex between" style="margin-bottom:10px;"><h3 class="card-title" style="margin:0;">أرصدة العملاء والمخازن (${list.length} عميل)</h3><button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','search')">📄 واتساب PDF</button></div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>العميل / المخزن</th><th>إجمالي المبيعات</th><th>إجمالي التحصيلات</th><th>المديونية</th><th></th></tr></thead>
@@ -1795,6 +1892,7 @@
         <div class="tabs">
           <button class="tab-btn ${STATE.expTab==='expenses'?'active':''}" onclick="STATE.expTab='expenses';renderView()">المصروفات (${DB.expenses.length})</button>
           <button class="tab-btn ${STATE.expTab==='handovers'?'active':''}" onclick="STATE.expTab='handovers';renderView()">تسليم تحصيلات المناديب (${DB.handovers.length})</button>
+          <button class="btn btn-wa btn-sm no-print" style="margin-right:auto;align-self:center;" onclick="openWaPdfModal('page','expenses')">📄 واتساب PDF</button>
         </div>
         ${tabBody}
       </div>
@@ -1830,7 +1928,7 @@
   function openHandoverModal() {
     openModal('تسليم تحصيلات مندوب', `
       <div class="grid grid-2">
-        <div class="field"><label>المندوب *</label><input id="hf_rep" list="dlReps" value="عبدالله" /></div>
+        <div class="field"><label>المندوب *</label><select id="hf_rep">${DB.reps.map(r=>`<option value="${esc(r.name)}">${esc(r.name)}</option>`).join('')}</select></div>
         <div class="field"><label>المبلغ المسلّم *</label><input id="hf_amt" type="number" step="0.01" /></div>
         <div class="field"><label>التاريخ</label><input id="hf_date" type="date" value="${todayStr()}" /></div>
         <div class="field"><label>المحافظة</label><input id="hf_gov" list="dlGovs" /></div>
@@ -1857,8 +1955,9 @@
   // 6. INVENTORY & WAREHOUSES
   // =========================================================================
   function viewInventory() {
-    const { main, abd } = computeStock();
+    const { main, byWh } = computeStock();
     const invProf = computeInventoryProfit();
+    const subWhs = Object.keys(byWh).filter(w => w !== 'الرئيسي');
     let content = '';
     if (STATE.invTab === 'stock') {
       content = `
@@ -1866,10 +1965,11 @@
           ${DB.products.map(p => {
             const qty = main[p.key] || 0;
             const info = invProf.byProd[p.key];
+            const repSum = subWhs.reduce((a,w)=>a+(byWh[w][p.key]||0), 0);
             return `<div class="kpi-card">
               <div class="kpi-label"><span class="fw-700">${esc(p.name)}</span><span class="badge ${qty<=0?'badge-err':(qty<=20?'badge-warn':'badge-ok')}">الرئيسي</span></div>
               <div class="kpi-value tabular">${fmtInt(qty)} <span class="fs-12 muted" style="font-weight:500;">عبوة</span></div>
-              <div class="kpi-foot">عبدالله: <strong class="tabular">${fmtInt(abd[p.key]||0)}</strong> • ربح متوقع: <strong class="tabular text-ok">${fmt(info.profit,0)}</strong></div>
+              <div class="kpi-foot">لدى المناديب/الفروع: <strong class="tabular">${fmtInt(repSum)}</strong> • ربح متوقع: <strong class="tabular text-ok">${fmt(info.profit,0)}</strong></div>
             </div>`;
           }).join('')}
         </div>
@@ -1880,11 +1980,11 @@
               <h3 class="card-title">إجمالي قيمة أرباح مخزون الشركة الحالي</h3>
               <div class="card-sub">مطابق لمعادلة <code>CalculateAndSaveInventoryProfit</code>: (آخر سعر × ${DB.meta.profitFactor} − آخر تكلفة) × الرصيد</div>
             </div>
-            <div class="kpi-value tabular text-ok">${fmt(invProf.total)} ج.م</div>
+            <div class="row-flex" style="gap:10px;"><div class="kpi-value tabular text-ok">${fmt(invProf.total)} ج.م</div><button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','inventory')">📄 واتساب PDF</button></div>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>الصنف</th><th>رصيد الرئيسي</th><th>رصيد عبدالله</th><th>آخر سعر</th><th>آخر تكلفة</th><th>صافي ربح الوحدة</th><th>إجمالي ربح المخزون</th></tr></thead>
+              <thead><tr><th>الصنف</th><th>رصيد الرئيسي</th>${subWhs.map(w=>`<th>${esc(w)}</th>`).join('')}<th>آخر سعر</th><th>آخر تكلفة</th><th>صافي ربح الوحدة</th><th>إجمالي ربح المخزون</th></tr></thead>
               <tbody>
                 ${DB.products.map(p => {
                   const x = invProf.byProd[p.key];
@@ -1892,7 +1992,7 @@
                   return `<tr>
                     <td class="fw-700">${esc(p.name)}</td>
                     <td class="num-cell fw-800">${fmtInt(x.stock)}</td>
-                    <td class="num-cell">${fmtInt(abd[p.key]||0)}</td>
+                    ${subWhs.map(w=>`<td class="num-cell">${fmtInt(byWh[w][p.key]||0)}</td>`).join('')}
                     <td class="num-cell">${fmt(x.latestPrice)}</td>
                     <td class="num-cell">${fmt(x.latestCost)}</td>
                     <td class="num-cell text-ok">${fmt(up)}</td>
@@ -1913,7 +2013,7 @@
           <div class="card-header">
             <div>
               <h3 class="card-title">حسابات المخازن (تم إصلاح أخطاء <code>#REF!</code> الموجودة في الإكسيل)</h3>
-              <div class="card-sub">عدد المخازن: ${rows.length}</div>
+              <div class="card-sub">عدد المخازن: ${rows.length}</div></div>
             </div>
           </div>
           <div class="table-wrap">
@@ -1938,16 +2038,16 @@
       content = `
         <div class="card">
           <div class="card-header">
-            <h3 class="card-title">${mtype==='manufactured'?'وارد تصنيع للمخزن الرئيسي':(mtype==='repDeliveries'?'تسليم بضاعة للمندوب (عبدالله)':'بضاعة إلى عينات')}</h3>
-            <button class="btn btn-primary btn-sm" onclick="openStockMoveModal('${mtype}')">+ إضافة حركة</button>
+            <h3 class="card-title">${mtype==='manufactured'?'وارد تصنيع للمخزن':(mtype==='repDeliveries'?'تسليم بضاعة للمناديب (من الرئيسي)':'بضاعة إلى عينات')}</h3>
+            <div class="row-flex"><button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','inventory')">📄 واتساب PDF</button><button class="btn btn-primary btn-sm" onclick="openStockMoveModal('${mtype}')">+ إضافة حركة</button></div>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>التاريخ</th>${mtype==='samples'?'<th>المخزن/المندوب</th>':''}<th>الأصناف والكميات</th><th>حذف</th></tr></thead>
+              <thead><tr><th>التاريخ</th>${(mtype==='samples'||mtype==='repDeliveries')?'<th>المخزن/المندوب</th>':''}<th>الأصناف والكميات</th><th>حذف</th></tr></thead>
               <tbody>
                 ${list.map((r, i) => `<tr>
                   <td class="ltr">${esc(r.date)}</td>
-                  ${mtype==='samples'?`<td>${esc(r.rep||'الرئيسي')}</td>`:''}
+                  ${mtype==='samples'?`<td>${esc(r.rep||'الرئيسي')}</td>`:(mtype==='repDeliveries'?`<td><span class="badge badge-primary">${esc(r.rep||'عبدالله')}</span></td>`:'')}
                   <td class="fs-12">${Object.entries(r.items).map(([k,v])=>`${prodName(k)}: <strong>${v}</strong>`).join(' • ')}</td>
                   <td><button class="btn btn-sm btn-danger" onclick="deleteStockMove('${mtype}','${esc(r.date)}',${i})">حذف</button></td>
                 </tr>`).join('')}
@@ -1969,20 +2069,24 @@
     `;
   }
   function openStockMoveModal(type = 'manufactured') {
+    const whOpts = getStockWarehouses();
+    const repOpts = DB.reps.map(r => r.name);
     openModal('إضافة حركة مخزون', `
       <div class="grid grid-2" style="margin-bottom:12px;">
         <div class="field">
           <label>نوع الحركة</label>
-          <select id="sm_type" onchange="document.getElementById('sm_repWrap').style.display=this.value==='samples'?'flex':'none'">
-            <option value="manufactured" ${type==='manufactured'?'selected':''}>وارد تصنيع (للمخزن الرئيسي)</option>
-            <option value="repDeliveries" ${type==='repDeliveries'?'selected':''}>تسليم بضاعة للمندوب (من الرئيسي ← عبدالله)</option>
+          <select id="sm_type" onchange="onStockMoveTypeChange(this.value)">
+            <option value="manufactured" ${type==='manufactured'?'selected':''}>وارد تصنيع (للمخزن)</option>
+            <option value="repDeliveries" ${type==='repDeliveries'?'selected':''}>تسليم بضاعة لمندوب (من الرئيسي ← المندوب)</option>
             <option value="samples" ${type==='samples'?'selected':''}>صرف عينات</option>
           </select>
         </div>
         <div class="field"><label>التاريخ</label><input id="sm_date" type="date" value="${todayStr()}" /></div>
-        <div class="field" id="sm_repWrap" style="display:${type==='samples'?'flex':'none'};grid-column:span 2;">
-          <label>صرف العينات من مخزن</label>
-          <select id="sm_rep"><option value="الرئيسي">الرئيسي</option><option value="عبدالله">عبدالله</option></select>
+        <div class="field" id="sm_repWrap" style="display:${type==='samples'||type==='repDeliveries'?'flex':'none'};grid-column:span 2;">
+          <label id="sm_repLabel">${type==='repDeliveries'?'المندوب المستلم':'صرف العينات من مخزن'}</label>
+          <select id="sm_rep">
+            ${(type==='repDeliveries' ? (repOpts.length ? repOpts : ['عبدالله']) : whOpts).map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}
+          </select>
         </div>
       </div>
       <div class="grid grid-3">
@@ -1993,7 +2097,7 @@
   async function saveStockMove() {
     const type = document.getElementById('sm_type').value;
     const date = document.getElementById('sm_date').value || todayStr();
-    const rep = type === 'samples' ? document.getElementById('sm_rep').value : '';
+    const rep = (type === 'samples' || type === 'repDeliveries') ? document.getElementById('sm_rep').value : '';
     const items = {};
     for (const p of DB.products) {
       const q = parseFloat(document.getElementById('sm_q_' + p.key).value) || 0;
@@ -2100,6 +2204,7 @@
           <button class="tab-btn ${STATE.profitTab==='monthly'?'active':''}" onclick="STATE.profitTab='monthly';renderView()">أرباح ${yr} الشهرية</button>
           <button class="tab-btn ${STATE.profitTab==='prices'?'active':''}" onclick="STATE.profitTab='prices';renderView()">سجل الأسعار</button>
           <button class="tab-btn ${STATE.profitTab==='costs'?'active':''}" onclick="STATE.profitTab='costs';renderView()">سجل التكلفة</button>
+          <button class="btn btn-wa btn-sm no-print" style="margin-right:auto;align-self:center;" onclick="openWaPdfModal('page','profits')">📄 واتساب PDF</button>
         </div>
         ${body}
       </div>
@@ -2197,7 +2302,7 @@
               <h2 class="card-title">ملخص تكلفة الوحدة (${esc(rec.name)})</h2>
               <div class="card-sub">آخر تكلفة معتمدة في السجل: <strong class="tabular">${fmt(getLatestCost(rec.productKey,''),2)}</strong></div>
             </div>
-            <button class="btn btn-primary btn-sm" onclick="applyRecipeCost('${rec.productKey}', ${unitCost.toFixed(4)})">اعتماد التكلفة بالسجل</button>
+            <div class="row-flex"><button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','manufacturing')">📄 واتساب PDF</button><button class="btn btn-primary btn-sm" onclick="applyRecipeCost('${rec.productKey}', ${unitCost.toFixed(4)})">اعتماد التكلفة بالسجل</button></div>
           </div>
           <div class="grid grid-2" style="gap:10px;">
             <div class="kpi-card"><div class="kpi-label">إجمالي الخامات</div><div class="kpi-value tabular">${fmt(matTotal,0)}</div></div>
@@ -2276,6 +2381,73 @@
   // =========================================================================
   // 9. MONTHLY REPORTS
   // =========================================================================
+  function getCenterComprehensiveReport(city, yr) {
+    const cityNorm = String(city || '').trim();
+    const yrPrefix = String(yr) + '-';
+    const custMap = new Map();
+    const ensure = (name) => {
+      const n = String(name || '').trim() || 'غير محدد';
+      if (!custMap.has(n)) {
+        const meta = DB.customers.find(c => c.name === n);
+        custMap.set(n, {
+          name: n,
+          isWarehouse: (meta ? meta.isWarehouse : n.includes('مخزن') || n.includes('شركه')),
+          gov: (meta && meta.governorate) || DB.cityMap[cityNorm] || '',
+          yrSales: 0, yrCols: 0,
+          allSales: 0, allCols: 0,
+          salesCountYr: 0, colsCountYr: 0,
+          mSales: Array(12).fill(0),
+          mCols: Array(12).fill(0)
+        });
+      }
+      return custMap.get(n);
+    };
+    const cityCustNames = new Set();
+    DB.customers.forEach(c => { if ((c.city || '').trim() === cityNorm) cityCustNames.add(c.name); });
+    DB.sales.forEach(s => { if ((s.city || '').trim() === cityNorm && s.customer) cityCustNames.add(s.customer); });
+    DB.collections.forEach(c => { if ((c.city || '').trim() === cityNorm && c.customer) cityCustNames.add(c.customer); });
+
+    for (const s of DB.sales) {
+      if ((s.city || '').trim() !== cityNorm && !cityCustNames.has(s.customer)) continue;
+      const e = ensure(s.customer);
+      const amt = Number(s.total) || 0;
+      e.allSales += amt;
+      if (s.date && s.date.startsWith(yrPrefix)) {
+        e.yrSales += amt;
+        e.salesCountYr++;
+        const m = parseInt(s.date.slice(5, 7), 10) - 1;
+        if (m >= 0 && m < 12) e.mSales[m] += amt;
+      }
+    }
+    for (const c of DB.collections) {
+      if ((c.city || '').trim() !== cityNorm && !cityCustNames.has(c.customer)) continue;
+      const e = ensure(c.customer);
+      const amt = Number(c.amount) || 0;
+      e.allCols += amt;
+      if (c.date && c.date.startsWith(yrPrefix)) {
+        e.yrCols += amt;
+        e.colsCountYr++;
+        const m = parseInt(c.date.slice(5, 7), 10) - 1;
+        if (m >= 0 && m < 12) e.mCols[m] += amt;
+      }
+    }
+
+    const rows = Array.from(custMap.values())
+      .map(r => ({ ...r, balance: r.allSales - r.allCols, yrDiff: r.yrSales - r.yrCols }))
+      .sort((a, b) => (b.yrSales + b.yrCols) - (a.yrSales + a.yrCols) || b.balance - a.balance);
+
+    const totals = rows.reduce((t, r) => {
+      t.yrSales += r.yrSales; t.yrCols += r.yrCols;
+      t.allSales += r.allSales; t.allCols += r.allCols;
+      t.balance += r.balance;
+      t.salesCountYr += r.salesCountYr; t.colsCountYr += r.colsCountYr;
+      for (let i = 0; i < 12; i++) { t.mSales[i] += r.mSales[i]; t.mCols[i] += r.mCols[i]; }
+      return t;
+    }, { yrSales:0, yrCols:0, allSales:0, allCols:0, balance:0, salesCountYr:0, colsCountYr:0, mSales:Array(12).fill(0), mCols:Array(12).fill(0) });
+
+    return { city: cityNorm, gov: DB.cityMap[cityNorm] || '', rows, totals };
+  }
+
   function viewReports() {
     const yr = STATE.year;
     const years = getAllYears().sort((a,b)=>a-b);
@@ -2306,7 +2478,7 @@
           </table>
         </div>
       `;
-      body = mkTable(salesMat, 'إجمالي المبيعات الشهرية (2020–2026)') + mkTable(colMat, 'إجمالي التحصيلات الشهرية (2020–2026)');
+      body = `<div class="row-flex between no-print" style="margin-bottom:6px;"><span class="muted fs-12">مقارنة المبيعات والتحصيلات عبر كل السنوات</span><button class="btn btn-wa btn-sm" onclick="openWaPdfModal('page','reports')">📄 إرسال التقرير واتساب PDF</button></div>` + mkTable(salesMat, 'إجمالي المبيعات الشهرية (2020–2026)') + mkTable(colMat, 'إجمالي التحصيلات الشهرية (2020–2026)');
     } else if (STATE.reportTab === 'products') {
       const mat = Array.from({length:12}, ()=>{ const o={}; DB.products.forEach(p=>o[p.key]=0); return o; });
       for (const s of DB.sales) {
@@ -2315,7 +2487,7 @@
         if (m>=0 && m<12) for (const p of DB.products) mat[m][p.key] += Number(s.items[p.key])||0;
       }
       body = `
-        <h3 class="card-title" style="margin-bottom:8px;">مبيعات الأصناف بالكمية (${yr})</h3>
+        <div class="row-flex between" style="margin-bottom:8px;"><h3 class="card-title" style="margin:0;">مبيعات الأصناف بالكمية (${yr})</h3><button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','reports')">📄 واتساب PDF</button></div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>الشهر</th>${DB.products.map(p=>`<th>${esc(p.name)}</th>`).join('')}</tr></thead>
@@ -2328,28 +2500,198 @@
           </table>
         </div>
       `;
-    } else if (STATE.reportTab === 'customers' || STATE.reportTab === 'regions') {
+    } else if (STATE.reportTab === 'customers' || STATE.reportTab === 'regions' || STATE.reportTab === 'centers') {
       const isReg = STATE.reportTab === 'regions';
-      const byKey = {};
-      for (const s of DB.sales) {
-        if (!s.date.startsWith(yr+'-')) continue;
-        const key = isReg ? (s.governorate || 'غير محدد') : (s.customer || 'غير محدد');
-        const m = parseInt(s.date.slice(5,7),10)-1;
-        if (!byKey[key]) byKey[key] = Array(12).fill(0);
-        if (m>=0 && m<12) byKey[key][m] += Number(s.total)||0;
+      const isCenter = STATE.reportTab === 'centers';
+      const isCol = (STATE.reportMetric === 'collections') && (isReg || isCenter);
+      const govFilter = isCenter ? (STATE.reportCityGov || '') : '';
+      const cityOptions = DB.cities.filter(c => !govFilter || DB.cityMap[c] === govFilter);
+      const cityFilter = isCenter ? (STATE.reportCity || '') : '';
+
+      if (isCenter && cityFilter) {
+        const rep = getCenterComprehensiveReport(cityFilter, yr);
+        const colPct = rep.totals.yrSales > 0 ? ((rep.totals.yrCols / rep.totals.yrSales) * 100).toFixed(1) : '0.0';
+        const activeRows = rep.rows.filter(r => r.yrSales > 0 || r.yrCols > 0 || Math.abs(r.balance) > 0.01);
+        const shownRows = activeRows.length ? activeRows : rep.rows;
+        const mKey = isCol ? 'mCols' : 'mSales';
+        const mSums = isCol ? rep.totals.mCols : rep.totals.mSales;
+        const mGrand = isCol ? rep.totals.yrCols : rep.totals.yrSales;
+        const mRows = shownRows.filter(r => r[mKey].some(v => v > 0)).sort((a,b)=> (isCol ? b.yrCols-a.yrCols : b.yrSales-a.yrSales));
+
+        body = `
+          <div class="toolbar">
+            <h3 class="card-title grow" style="margin:0;">تقرير شامل لمركز: <span class="text-primary">${esc(cityFilter)}</span> ${rep.gov?`<span class="muted fs-12">(${esc(rep.gov)})</span>`:''} — ${yr}</h3>
+            <select style="width:auto;min-width:120px;" onchange="STATE.reportMetric=this.value;renderView()">
+              <option value="sales" ${STATE.reportMetric!=='collections'?'selected':''}>المبيعات</option>
+              <option value="collections" ${STATE.reportMetric==='collections'?'selected':''}>التحصيلات</option>
+            </select>
+            <select style="width:auto;min-width:130px;" onchange="STATE.reportCityGov=this.value;STATE.reportCity='';renderView()">
+              <option value="">كل المحافظات</option>
+              ${DB.governorates.map(g=>`<option value="${esc(g)}" ${govFilter===g?'selected':''}>${esc(g)}</option>`).join('')}
+            </select>
+            <select style="width:auto;min-width:140px;font-weight:700;" onchange="STATE.reportCity=this.value;renderView()">
+              <option value="">كل المراكز</option>
+              ${cityOptions.map(c=>`<option value="${esc(c)}" ${cityFilter===c?'selected':''}>${esc(c)}</option>`).join('')}
+            </select>
+            <button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','reports')">📄 واتساب PDF</button>
+            <button class="btn btn-sm" onclick="exportCenterReportCSV('${esc(cityFilter).replace(/'/g,"\\'")}')">تصدير CSV</button>
+            <button class="btn btn-sm no-print" onclick="STATE.reportCity='';renderView()">← كل المراكز</button>
+          </div>
+
+          <div class="grid grid-4" style="margin-bottom:14px;">
+            <div class="kpi-card">
+              <div class="kpi-label"><span>مبيعات ${esc(cityFilter)} (${yr})</span></div>
+              <div class="kpi-value tabular">${fmt(rep.totals.yrSales, 0)}</div>
+              <div class="kpi-foot">${rep.totals.salesCountYr} فاتورة • التراكمي: <strong class="tabular">${fmt(rep.totals.allSales, 0)}</strong></div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>تحصيلات ${esc(cityFilter)} (${yr})</span></div>
+              <div class="kpi-value tabular text-ok">${fmt(rep.totals.yrCols, 0)}</div>
+              <div class="kpi-foot">${rep.totals.colsCountYr} حركة • التراكمي: <strong class="tabular">${fmt(rep.totals.allCols, 0)}</strong></div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>نسبة التحصيل (${yr})</span></div>
+              <div class="kpi-value tabular text-primary">${colPct}%</div>
+              <div class="kpi-foot">الفرق: <strong class="tabular">${fmt(rep.totals.yrSales - rep.totals.yrCols, 0)}</strong></div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>إجمالي المديونية الحالية</span></div>
+              <div class="kpi-value tabular ${rep.totals.balance>0.01?'text-err':'text-ok'}">${fmt(rep.totals.balance, 0)}</div>
+              <div class="kpi-foot">عدد الصيدليات والمخازن: <strong>${shownRows.length}</strong></div>
+            </div>
+          </div>
+
+          <h4 class="card-title" style="margin:0 0 8px;">كل الصيدليات والمخازن في ${esc(cityFilter)} (${shownRows.length})</h4>
+          <div class="table-wrap" style="margin-bottom:16px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>الصيدلية / المخزن</th>
+                  <th>النوع</th>
+                  <th>مبيعات ${yr}</th>
+                  <th>تحصيلات ${yr}</th>
+                  <th>مبيعات تراكمية</th>
+                  <th>تحصيلات تراكمية</th>
+                  <th>المديونية الحالية</th>
+                  <th class="no-print"></th>
+                </tr>
+              </thead>
+              <tbody>
+                ${shownRows.map(r => `<tr>
+                  <td class="fw-700" style="white-space:nowrap;">${esc(r.name)}</td>
+                  <td><span class="badge ${r.isWarehouse?'badge-primary':'badge-neutral'}">${r.isWarehouse?'مخزن':'صيدلية'}</span></td>
+                  <td class="num-cell">${r.yrSales?fmt(r.yrSales,0):'—'}</td>
+                  <td class="num-cell text-ok">${r.yrCols?fmt(r.yrCols,0):'—'}</td>
+                  <td class="num-cell muted">${fmt(r.allSales,0)}</td>
+                  <td class="num-cell muted">${fmt(r.allCols,0)}</td>
+                  <td class="num-cell fw-800 ${r.balance>0.01?'text-err':(r.balance<-0.01?'text-ok':'muted')}">${fmt(r.balance,0)}</td>
+                  <td class="no-print" style="white-space:nowrap;">
+                    <button class="btn btn-sm" onclick="openCustomerStatement('${esc(r.name).replace(/'/g,"\\'")}')">كشف</button>
+                    <button class="btn btn-sm btn-wa" onclick="openWaPdfModal('statement','${esc(r.name).replace(/'/g,"\\'")}')">PDF</button>
+                  </td>
+                </tr>`).join('') || '<tr><td colspan="8" class="empty-state">لا توجد صيدليات أو مخازن مسجلة في هذا المركز</td></tr>'}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="2">الإجمالي (${esc(cityFilter)})</td>
+                  <td class="num-cell">${fmt(rep.totals.yrSales,0)}</td>
+                  <td class="num-cell text-ok">${fmt(rep.totals.yrCols,0)}</td>
+                  <td class="num-cell">${fmt(rep.totals.allSales,0)}</td>
+                  <td class="num-cell">${fmt(rep.totals.allCols,0)}</td>
+                  <td class="num-cell ${rep.totals.balance>0.01?'text-err':'text-ok'}">${fmt(rep.totals.balance,0)}</td>
+                  <td class="no-print"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+
+          <h4 class="card-title" style="margin:0 0 8px;">التفصيل الشهري — ${isCol?'التحصيلات':'المبيعات'} في ${esc(cityFilter)} (${yr})</h4>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>الصيدلية / المخزن</th>${MONTHS_EN.map(m=>`<th>${m}</th>`).join('')}<th>الإجمالي</th></tr></thead>
+              <tbody>
+                ${mRows.map(r => `<tr>
+                  <td class="fw-700" style="white-space:nowrap;">${esc(r.name)}</td>
+                  ${r[mKey].map(v=>`<td class="num-cell fs-12 ${v===0?'muted':''}">${v?fmt(v,0):'—'}</td>`).join('')}
+                  <td class="num-cell fw-800">${fmt(isCol?r.yrCols:r.yrSales,0)}</td>
+                </tr>`).join('') || `<tr><td colspan="14" class="empty-state">لا توجد ${isCol?'تحصيلات':'مبيعات'} في ${esc(cityFilter)} خلال سنة ${yr}</td></tr>`}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td>الإجمالي</td>
+                  ${mSums.map(v=>`<td class="num-cell fs-12">${fmt(v,0)}</td>`).join('')}
+                  <td class="num-cell text-ok">${fmt(mGrand,0)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        `;
+      } else {
+        const sourceArr = isCol ? DB.collections : DB.sales;
+        const valField = isCol ? 'amount' : 'total';
+        const byKey = {};
+        for (const s of sourceArr) {
+          if (!s.date || !s.date.startsWith(yr+'-')) continue;
+          if (govFilter && (s.governorate || '') !== govFilter) continue;
+          const key = isCenter
+            ? (s.city || 'غير محدد')
+            : (isReg ? (s.governorate || 'غير محدد') : (s.customer || 'غير محدد'));
+          const m = parseInt(s.date.slice(5,7),10)-1;
+          if (!byKey[key]) byKey[key] = Array(12).fill(0);
+          if (m>=0 && m<12) byKey[key][m] += Number(s[valField])||0;
+        }
+        const rows = Object.entries(byKey).map(([k, arr]) => ({ key: k, arr, total: arr.reduce((a,b)=>a+b,0) })).sort((a,b)=>b.total-a.total);
+        const monthSums = Array(12).fill(0);
+        rows.forEach(r => r.arr.forEach((v,i)=>monthSums[i]+=v));
+        const grandTot = monthSums.reduce((a,b)=>a+b,0);
+        const titleTxt = isCenter
+          ? `${isCol?'تحصيلات':'مبيعات'} المراكز والمناطق الشهرية (${yr})${govFilter?' — '+govFilter:''}`
+          : (isReg ? `${isCol?'تحصيلات':'مبيعات'} المحافظات الشهرية (${yr})` : `مبيعات العملاء الشهرية (${yr})`);
+        const colLabel = isCenter ? 'المركز / المنطقة' : (isReg ? 'المحافظة' : 'العميل');
+        body = `
+          <div class="toolbar">
+            <h3 class="card-title grow" style="margin:0;">${esc(titleTxt)}</h3>
+            ${(isCenter || isReg) ? `
+              <select style="width:auto;min-width:120px;" onchange="STATE.reportMetric=this.value;renderView()">
+                <option value="sales" ${STATE.reportMetric!=='collections'?'selected':''}>المبيعات</option>
+                <option value="collections" ${STATE.reportMetric==='collections'?'selected':''}>التحصيلات</option>
+              </select>` : ''}
+            ${isCenter ? `
+              <select style="width:auto;min-width:130px;" onchange="STATE.reportCityGov=this.value;STATE.reportCity='';renderView()">
+                <option value="">كل المحافظات</option>
+                ${DB.governorates.map(g=>`<option value="${esc(g)}" ${govFilter===g?'selected':''}>${esc(g)}</option>`).join('')}
+              </select>
+              <select style="width:auto;min-width:140px;font-weight:700;" onchange="STATE.reportCity=this.value;renderView()">
+                <option value="">كل المراكز</option>
+                ${cityOptions.map(c=>`<option value="${esc(c)}" ${cityFilter===c?'selected':''}>${esc(c)}</option>`).join('')}
+              </select>` : ''}
+            <button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','reports')">📄 واتساب PDF</button>
+            <button class="btn btn-sm" onclick="exportMatrixReportCSV('${STATE.reportTab}')">تصدير CSV</button>
+          </div>
+          ${isCenter ? `<div class="fs-12 muted" style="margin-bottom:10px;">💡 اختار أي مركز من قائمة <strong>«كل المراكز»</strong> أو اضغط على اسم المركز في الجدول لعرض تقرير شامل بكل صيدليات ومخازن المركز (مبيعات + تحصيلات + مديونية).</div>` : ''}
+          ${(isCenter && rows.length) ? `<div style="margin-bottom:14px;">${svgHBarList(rows.slice(0,8).map(r=>({label:r.key+(DB.cityMap[r.key]?` (${DB.cityMap[r.key]})`:''), value:r.total, display:fmt(r.total,0)+' ج.م'})))}</div>` : ''}
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>${colLabel}</th>${isCenter?'<th>المحافظة</th>':''}${MONTHS_EN.map(m=>`<th>${m}</th>`).join('')}<th>الإجمالي</th></tr></thead>
+              <tbody>
+                ${rows.map(r=>`<tr ${isCenter && r.key!=='غير محدد' ? `style="cursor:pointer;" onclick="STATE.reportCity='${esc(r.key).replace(/'/g,"\\'")}';renderView()"` : ''}>
+                  <td class="fw-700" style="white-space:nowrap;">${isCenter && r.key!=='غير محدد' ? `<span class="text-primary">${esc(r.key)}</span>` : esc(r.key)}</td>
+                  ${isCenter?`<td class="fs-12 muted" style="white-space:nowrap;">${esc(DB.cityMap[r.key]||'—')}</td>`:''}
+                  ${r.arr.map(v=>`<td class="num-cell fs-12 ${v===0?'muted':''}">${v?fmt(v,0):'—'}</td>`).join('')}
+                  <td class="num-cell fw-800">${fmt(r.total,0)}</td>
+                </tr>`).join('') || `<tr><td colspan="${isCenter?15:14}" class="empty-state">لا توجد بيانات مطابقة</td></tr>`}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td>الإجمالي</td>${isCenter?'<td></td>':''}
+                  ${monthSums.map(v=>`<td class="num-cell fs-12">${fmt(v,0)}</td>`).join('')}
+                  <td class="num-cell text-ok">${fmt(grandTot,0)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        `;
       }
-      const rows = Object.entries(byKey).map(([k, arr]) => ({ key: k, arr, total: arr.reduce((a,b)=>a+b,0) })).sort((a,b)=>b.total-a.total);
-      body = `
-        <h3 class="card-title" style="margin-bottom:8px;">${isReg?'مبيعات المحافظات الشهرية':'مبيعات العملاء الشهرية'} (${yr})</h3>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>${isReg?'المحافظة':'العميل'}</th>${MONTHS_EN.map(m=>`<th>${m}</th>`).join('')}<th>الإجمالي</th></tr></thead>
-            <tbody>
-              ${rows.map(r=>`<tr><td class="fw-700" style="white-space:nowrap;">${esc(r.key)}</td>${r.arr.map(v=>`<td class="num-cell fs-12 ${v===0?'muted':''}">${v?fmt(v,0):'—'}</td>`).join('')}<td class="num-cell fw-800">${fmt(r.total,0)}</td></tr>`).join('')}
-            </tbody>
-          </table>
-        </div>
-      `;
     }
     return `
       <div class="card">
@@ -2357,7 +2699,8 @@
           <button class="tab-btn ${STATE.reportTab==='yearly'?'active':''}" onclick="STATE.reportTab='yearly';renderView()">سنوية (مبيعات وتحصيلات)</button>
           <button class="tab-btn ${STATE.reportTab==='products'?'active':''}" onclick="STATE.reportTab='products';renderView()">مبيعات الأصناف (${yr})</button>
           <button class="tab-btn ${STATE.reportTab==='customers'?'active':''}" onclick="STATE.reportTab='customers';renderView()">العملاء (${yr})</button>
-          <button class="tab-btn ${STATE.reportTab==='regions'?'active':''}" onclick="STATE.reportTab='regions';renderView()">المناطق (${yr})</button>
+          <button class="tab-btn ${STATE.reportTab==='centers'?'active':''}" onclick="STATE.reportTab='centers';renderView()">المراكز والمناطق (${yr})</button>
+          <button class="tab-btn ${STATE.reportTab==='regions'?'active':''}" onclick="STATE.reportTab='regions';renderView()">المحافظات (${yr})</button>
         </div>
         ${body}
       </div>
@@ -2370,9 +2713,22 @@
   function ensureTaxRows() {
     if (!STATE.taxInv.rows.length) {
       STATE.taxInv.rows = DB.taxProducts.map(tp => ({
-        name: tp.name, price: tp.price, batchNo: tp.batchNo, expDate: tp.expDate,
+        name: tp.name, price: tp.price || getLatestPrice(tp.productKey, ''),
+        batchNo: tp.batchNo || '', expDate: tp.expDate || '',
         productKey: tp.productKey || '', qty: 0, bonus: 0
       }));
+    } else {
+      // Auto-include any newly added product in the open tax invoice!
+      const have = new Set(STATE.taxInv.rows.map(r => r.productKey).filter(Boolean));
+      for (const tp of DB.taxProducts) {
+        if (tp.productKey && !have.has(tp.productKey)) {
+          STATE.taxInv.rows.push({
+            name: tp.name, price: tp.price || getLatestPrice(tp.productKey, ''),
+            batchNo: tp.batchNo || '', expDate: tp.expDate || '',
+            productKey: tp.productKey, qty: 0, bonus: 0
+          });
+        }
+      }
     }
   }
   function viewTaxInvoice() {
@@ -2391,6 +2747,9 @@
             <option value="">-- اختر العميل للفاتورة --</option>
             ${getAllCustomerNames().map(n=>`<option value="${esc(n)}" ${inv.customer===n?'selected':''}>${esc(n)}</option>`).join('')}
           </select>
+          <input id="tax_wa_phone" class="ltr" style="width:155px;" placeholder="رقم واتساب (اختياري)" value="${esc(inv.phone||'')}" onchange="STATE.taxInv.phone=this.value.trim()" />
+          <button class="btn btn-wa" onclick="openWaPdfModal('tax')">📄 واتساب PDF</button>
+          <button class="btn btn-sm" onclick="copyTaxInvoiceText()" title="نسخ نص الفاتورة">📋 نسخ</button>
           <button class="btn btn-primary" onclick="window.print()">🖨️ طباعة / PDF</button>
           <button class="btn" onclick="saveTaxInvoiceToSales()">💾 ترحيل كمبيعات</button>
         </div>
@@ -2526,7 +2885,7 @@
       <div class="grid grid-2">
         <div class="field" style="grid-column:span 2;"><label>اسم العميل / المخزن *</label><input id="cu_name" value="${esc(c?c.name:'')}" /></div>
         <div class="field"><label>المحافظة</label><input id="cu_gov" list="dlGovs" value="${esc(c?c.governorate:'')}" /></div>
-        <div class="field"><label>المدينة</label><input id="cu_city" list="dlCities" value="${esc(c?c.city:'')}" /></div>
+        <div class="field"><label>المدينة / المركز</label><input id="cu_city" list="dlCities" value="${esc(c?c.city:'')}" onchange="autoFillGovFromCity('cu_city','cu_gov')" /></div>
         <div class="field"><label>الخصم الأساسي (%)</label><input id="cu_disc" type="number" step="0.1" value="${c?(c.discount*100).toFixed(1):20}" /></div>
         <div class="field"><label>خصم نقدي (%)</label><input id="cu_cdisc" type="number" step="0.1" value="${c?(c.cashDiscount*100).toFixed(1):0}" /></div>
         <div class="field" style="grid-column:span 2;"><label><input id="cu_wh" type="checkbox" ${c&&c.isWarehouse?'checked':''} style="width:auto;margin-left:6px;" /> تصنيف كمخزن أدوية</label></div>
@@ -2547,6 +2906,10 @@
     };
     if (editId) { const i = DB.customers.findIndex(x=>eqId(x.id,editId)); if(i>=0) DB.customers[i]=rec; }
     else DB.customers.push(rec);
+    if (rec.city && !DB.cities.includes(rec.city)) DB.cities.push(rec.city);
+    if (rec.governorate && !DB.governorates.includes(rec.governorate)) DB.governorates.push(rec.governorate);
+    if (rec.city && rec.governorate) DB.cityMap[rec.city] = rec.governorate;
+    syncLists();
     enqueueSync('customers', rec.id, rec, false);
     await saveDB(); closeModal(); renderView();
   }
@@ -2650,6 +3013,1652 @@
     await saveDB();
     renderView();
     toast('تمت استعادة البيانات الأصلية');
+  }
+
+
+  // =========================================================================
+  // 11B. MASTER DATA MANAGEMENT (Reps, Products, Centers/Cities, Govs, Warehouses)
+  // Any item added here automatically inherits ALL logic & syncs across ALL devices!
+  // =========================================================================
+  function autoFillGovFromCity(cityInputId, govInputId) {
+    const city = (document.getElementById(cityInputId)?.value || '').trim();
+    const g = DB.cityMap && DB.cityMap[city];
+    if (g && document.getElementById(govInputId)) {
+      document.getElementById(govInputId).value = g;
+    }
+  }
+
+  function onStockMoveTypeChange(type) {
+    const wrap = document.getElementById('sm_repWrap');
+    const lbl = document.getElementById('sm_repLabel');
+    const sel = document.getElementById('sm_rep');
+    if (!wrap || !sel) return;
+    if (type === 'manufactured') {
+      wrap.style.display = 'none';
+    } else if (type === 'repDeliveries') {
+      wrap.style.display = 'flex';
+      lbl.textContent = 'المندوب المستلم';
+      const opts = DB.reps.map(r => r.name);
+      sel.innerHTML = (opts.length ? opts : ['عبدالله']).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    } else {
+      wrap.style.display = 'flex';
+      lbl.textContent = 'صرف العينات من مخزن';
+      sel.innerHTML = getStockWarehouses().map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    }
+  }
+
+  function viewAdmin() {
+    ensureMasterData();
+    let body = '';
+    if (STATE.adminTab === 'reps') {
+      body = `
+        <div class="row-flex between" style="margin-bottom:12px;">
+          <div>
+            <div class="fw-700">إدارة المناديب (${DB.reps.length})</div>
+            <div class="fs-12 muted">أي مندوب جديد يظهر أوتوماتيك في التحصيل والمصروفات والعهدة والتسليم والجرد والمخازن.</div>
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="openRepModal()">+ مندوب جديد</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>اسم المندوب</th><th>المحافظة / الخط</th><th>الموبايل</th><th>تحصيلات</th><th>مصروفات</th><th>العهدة</th><th>إجراءات</th></tr></thead>
+            <tbody>
+              ${DB.reps.map((r, i) => {
+                const col = DB.collections.filter(c=>c.rep===r.name).reduce((a,c)=>a+(Number(c.amount)||0), 0);
+                const exp = DB.expenses.filter(e=>e.rep===r.name).reduce((a,e)=>a+(Number(e.amount)||0), 0);
+                const hov = DB.handovers.filter(h=>h.rep===r.name).reduce((a,h)=>a+(Number(h.amount)||0), 0);
+                const cust = col - exp - hov;
+                return `<tr>
+                  <td class="fw-700">${esc(r.name)}</td>
+                  <td>${esc(r.governorate||'—')}</td>
+                  <td class="ltr">${esc(r.phone||'—')}</td>
+                  <td class="num-cell text-ok">${fmt(col,0)}</td>
+                  <td class="num-cell text-err">${fmt(exp,0)}</td>
+                  <td class="num-cell fw-700 ${cust>0?'text-warn':'text-ok'}">${fmt(cust,0)}</td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn btn-sm" onclick="openRepModal(${i})">تعديل</button>
+                    <button class="btn btn-sm btn-danger" onclick="deleteRep(${i})">حذف</button>
+                  </td>
+                </tr>`;
+              }).join('') || '<tr><td colspan="7" class="empty-state">لا يوجد مناديب مسجلون</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (STATE.adminTab === 'products') {
+      const { main } = computeStock();
+      body = `
+        <div class="row-flex between" style="margin-bottom:12px;">
+          <div>
+            <div class="fw-700">إدارة الأصناف والمنتجات (${DB.products.length})</div>
+            <div class="fs-12 muted">أي منتج جديد يدخل أوتوماتيك في المبيعات والجرد والتصنيع وسجل الأسعار والتكلفة والأرباح والفاتورة الضريبية والتقارير.</div>
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="openProductModal()">+ صنف جديد</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>اسم الصنف</th><th>الكود</th><th>السعر الحالي</th><th>التكلفة الحالية</th><th>رصيد الرئيسي</th><th>التشغيلة / الصلاحية</th><th>إجراءات</th></tr></thead>
+            <tbody>
+              ${DB.products.map((p, i) => {
+                const tp = DB.taxProducts.find(t => t.productKey === p.key) || {};
+                return `<tr>
+                  <td class="fw-700">${esc(p.name)}</td>
+                  <td class="ltr muted fs-12">${esc(p.key)}</td>
+                  <td class="num-cell">${fmt(getLatestPrice(p.key,''))}</td>
+                  <td class="num-cell">${fmt(getLatestCost(p.key,''))}</td>
+                  <td class="num-cell fw-700">${fmtInt(main[p.key]||0)}</td>
+                  <td class="fs-12 muted">${esc(tp.batchNo||'—')} ${tp.expDate?`• <span class="ltr">${esc(tp.expDate)}</span>`:''}</td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn btn-sm" onclick="openProductModal(${i})">تعديل</button>
+                    <button class="btn btn-sm btn-danger" onclick="deleteProduct(${i})">حذف</button>
+                  </td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (STATE.adminTab === 'regions') {
+      const govFilter = STATE.adminGovFilter || '';
+      const cities = DB.cities.filter(c => !govFilter || DB.cityMap[c] === govFilter);
+      body = `
+        <div class="grid grid-2">
+          <div class="card" style="padding:14px;">
+            <div class="row-flex between" style="margin-bottom:10px;">
+              <h3 class="card-title">المحافظات (${DB.governorates.length})</h3>
+              <button class="btn btn-primary btn-sm" onclick="openGovModal()">+ محافظة جديدة</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>المحافظة</th><th>عدد المراكز</th><th>إجراءات</th></tr></thead>
+                <tbody>
+                  ${DB.governorates.map((g,i) => {
+                    const cnt = DB.cities.filter(c => DB.cityMap[c] === g).length;
+                    return `<tr>
+                      <td class="fw-700">${esc(g)}</td>
+                      <td class="num-cell">${cnt}</td>
+                      <td style="white-space:nowrap;">
+                        <button class="btn btn-sm" onclick="openGovModal(${i})">تعديل</button>
+                        <button class="btn btn-sm btn-danger" onclick="deleteGov(${i})">حذف</button>
+                      </td>
+                    </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="padding:14px;">
+            <div class="row-flex between" style="margin-bottom:10px;">
+              <h3 class="card-title">المراكز والمناطق (${cities.length})</h3>
+              <button class="btn btn-primary btn-sm" onclick="openCityModal()">+ مركز / منطقة</button>
+            </div>
+            <div class="toolbar" style="margin-bottom:10px;">
+              <select onchange="STATE.adminGovFilter=this.value;renderView()">
+                <option value="">كل المحافظات</option>
+                ${DB.governorates.map(g=>`<option value="${esc(g)}" ${govFilter===g?'selected':''}>${esc(g)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>المركز / المنطقة</th><th>المحافظة</th><th>إجراءات</th></tr></thead>
+                <tbody>
+                  ${cities.map(c => {
+                    const idx = DB.cities.indexOf(c);
+                    return `<tr>
+                      <td class="fw-700">${esc(c)}</td>
+                      <td>${esc(DB.cityMap[c]||'غير محدد')}</td>
+                      <td style="white-space:nowrap;">
+                        <button class="btn btn-sm" onclick="openCityModal(${idx})">تعديل</button>
+                        <button class="btn btn-sm btn-danger" onclick="deleteCity(${idx})">حذف</button>
+                      </td>
+                    </tr>`;
+                  }).join('') || '<tr><td colspan="3" class="empty-state">لا توجد مراكز</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (STATE.adminTab === 'warehouses') {
+      body = `
+        <div class="row-flex between" style="margin-bottom:12px;">
+          <div>
+            <div class="fw-700">إدارة مخازن الشركة والمناديب (${DB.warehouses.length})</div>
+            <div class="fs-12 muted">المخازن تظهر أوتوماتيك في المبيعات وحركات الجرد.</div>
+          </div>
+          <button class="btn btn-primary btn-sm" onclick="openWarehouseModal()">+ مخزن جديد</button>
+        </div>
+        <div class="row-flex" style="gap:8px;flex-wrap:wrap;">
+          ${DB.warehouses.map((w,i) => `<div class="chip" style="padding:8px 12px;">
+            <span class="fw-700">${esc(w)}</span>
+            ${w!=='الرئيسي'?`<button class="btn btn-sm btn-danger" style="padding:2px 6px;" onclick="deleteWarehouse(${i})">✕</button>`:'<span class="badge badge-ok">أساسي</span>'}
+          </div>`).join('')}
+        </div>
+      `;
+    }
+    return `
+      <div class="card">
+        <div class="tabs">
+          <button class="tab-btn ${STATE.adminTab==='reps'?'active':''}" onclick="STATE.adminTab='reps';renderView()">المناديب (${DB.reps.length})</button>
+          <button class="tab-btn ${STATE.adminTab==='products'?'active':''}" onclick="STATE.adminTab='products';renderView()">المنتجات والأصناف (${DB.products.length})</button>
+          <button class="tab-btn ${STATE.adminTab==='regions'?'active':''}" onclick="STATE.adminTab='regions';renderView()">المراكز والمحافظات (${DB.cities.length})</button>
+          <button class="tab-btn ${STATE.adminTab==='warehouses'?'active':''}" onclick="STATE.adminTab='warehouses';renderView()">المخازن (${DB.warehouses.length})</button>
+          <button class="btn btn-wa btn-sm no-print" style="margin-right:auto;align-self:center;" onclick="openWaPdfModal('page','admin')">📄 واتساب PDF</button>
+        </div>
+        ${body}
+      </div>
+    `;
+  }
+
+  // ---- Reps CRUD ----
+  function openRepModal(idx = null) {
+    const r = (idx !== null && DB.reps[idx]) ? DB.reps[idx] : null;
+    openModal(r ? `تعديل بيانات المندوب: ${r.name}` : 'إضافة مندوب جديد', `
+      <div class="grid" style="gap:10px;">
+        <div class="field"><label>اسم المندوب *</label><input id="rp_name" value="${esc(r?r.name:'')}" placeholder="مثال: محمد علي" /></div>
+        <div class="field"><label>المحافظة / خط السير</label><input id="rp_gov" list="dlGovs" value="${esc(r?r.governorate:'')}" placeholder="مثال: ق & م أو الشرقيه" /></div>
+        <div class="field"><label>رقم الموبايل / واتساب</label><input id="rp_phone" class="ltr" value="${esc(r?(r.phone||''):'')}" placeholder="010xxxxxxxx" /></div>
+        <div class="fs-12 muted">سيأخذ المندوب تلقائياً: كارت عهدة، مخزن خاص به، وظهور مباشر في التحصيل والمصروفات وتسليم البضاعة والتسليمات.</div>
+      </div>
+    `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveRep(${idx===null?'null':idx})">💾 حفظ</button>`, true);
+  }
+  async function saveRep(idx) {
+    const name = document.getElementById('rp_name').value.trim();
+    const governorate = document.getElementById('rp_gov').value.trim();
+    const phone = document.getElementById('rp_phone').value.trim();
+    if (!name) { toast('أدخل اسم المندوب'); return; }
+    if (idx === null) {
+      if (DB.reps.some(x => x.name === name)) { toast('المندوب موجود بالفعل'); return; }
+      DB.reps.push({ name, governorate, phone });
+    } else {
+      const oldName = DB.reps[idx].name;
+      DB.reps[idx] = { name, governorate, phone };
+      if (oldName !== name) {
+        // Rename references seamlessly so history stays intact!
+        DB.collections.forEach(c => { if (c.rep === oldName) { c.rep = name; enqueueSync('collections', c.id, c, false); } });
+        DB.expenses.forEach(e => { if (e.rep === oldName) { e.rep = name; enqueueSync('expenses', e.id, e, false); } });
+        DB.handovers.forEach(h => { if (h.rep === oldName) { h.rep = name; enqueueSync('handovers', h.id, h, false); } });
+        DB.sales.forEach(s => { if (s.warehouse === oldName) { s.warehouse = name; enqueueSync('sales', s.id, s, false); } });
+        ['repDeliveries','samples'].forEach(t => (DB.stockMovements[t]||[]).forEach(m => { if (m.rep === oldName) { m.rep = name; enqueueSync('stock_'+t, m.id, m, false); } }));
+        DB.warehouses = DB.warehouses.map(w => w === oldName ? name : w);
+      }
+    }
+    ensureMasterData();
+    syncLists();
+    await saveDB();
+    closeModal();
+    renderView();
+  }
+  async function deleteRep(idx) {
+    const r = DB.reps[idx];
+    if (!r) return;
+    if (!confirm(`حذف المندوب "${r.name}" من القائمة؟ (الحركات القديمة ستبقى محفوظة في السجلات)`)) return;
+    DB.reps.splice(idx, 1);
+    syncLists();
+    await saveDB();
+    renderView();
+  }
+
+  // ---- Products CRUD ----
+  function makeProductKey(name) {
+    const clean = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    let key = clean || ('p_' + Date.now().toString(36));
+    while (DB.products.some(p => p.key === key)) key += '_' + Math.random().toString(36).slice(2,4);
+    return key;
+  }
+  function openProductModal(idx = null) {
+    const p = (idx !== null && DB.products[idx]) ? DB.products[idx] : null;
+    const tp = p ? (DB.taxProducts.find(t => t.productKey === p.key) || {}) : {};
+    openModal(p ? `تعديل الصنف: ${p.name}` : 'إضافة صنف / منتج جديد', `
+      <div class="grid grid-2" style="gap:10px;">
+        <div class="field" style="grid-column:span 2;"><label>اسم الصنف بالعربي *</label><input id="pr_name" value="${esc(p?p.name:'')}" placeholder="مثال: واقي شمس SPF50" /></div>
+        <div class="field"><label>اسم الفاتورة الضريبية (اختياري)</label><input id="pr_taxname" value="${esc(tp.name||(p?p.name:''))}" /></div>
+        <div class="field"><label>سعر الجمهور ${p?'(لتحديث السعر)':''}</label><input id="pr_price" type="number" step="0.01" value="${p?getLatestPrice(p.key,''):''}" placeholder="0" /></div>
+        <div class="field"><label>تكلفة الوحدة ${p?'(لتحديث التكلفة)':''}</label><input id="pr_cost" type="number" step="0.01" value="${p?getLatestCost(p.key,''):''}" placeholder="0" /></div>
+        <div class="field"><label>رقم التشغيلة (للفاتورة)</label><input id="pr_batch" class="ltr" value="${esc(tp.batchNo||'')}" placeholder="eg1001" /></div>
+        <div class="field"><label>تاريخ الصلاحية (للفاتورة)</label><input id="pr_exp" type="date" value="${esc(tp.expDate||'')}" /></div>
+        <div class="field" style="grid-column:span 2;">
+          <div class="fs-12 muted">سيُضاف الصنف تلقائياً إلى: المبيعات، الجرد والمخازن، سجل الأسعار والتكلفة، حساب الأرباح، التصنيع، الفاتورة الضريبية، والتقارير الشهرية.</div>
+        </div>
+      </div>
+    `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveProduct(${idx===null?'null':idx})">💾 حفظ الصنف</button>`);
+  }
+  async function saveProduct(idx) {
+    const name = document.getElementById('pr_name').value.trim();
+    const taxName = document.getElementById('pr_taxname').value.trim() || name;
+    const price = parseFloat(document.getElementById('pr_price').value) || 0;
+    const cost = parseFloat(document.getElementById('pr_cost').value) || 0;
+    const batchNo = document.getElementById('pr_batch').value.trim();
+    const expDate = document.getElementById('pr_exp').value.trim();
+    if (!name) { toast('أدخل اسم الصنف'); return; }
+    const d = todayStr();
+
+    if (idx === null) {
+      const key = makeProductKey(name);
+      DB.products.push({ key, name, excelName: name });
+      // Add to price & cost history (effective from 2020-01-01? Better: todayStr, and fallback if >0)
+      if (price > 0) {
+        const ph = { id: nextId(DB.priceHistory, 'ph'), date: d, prices: { [key]: price } };
+        DB.priceHistory.push(ph);
+        DB.priceHistory.sort((a,b)=>a.date.localeCompare(b.date));
+        enqueueSync('priceHistory', ph.id, ph, false);
+      }
+      if (cost > 0) {
+        const ch = { id: nextId(DB.costHistory, 'ch'), date: d, costs: { [key]: cost } };
+        DB.costHistory.push(ch);
+        DB.costHistory.sort((a,b)=>a.date.localeCompare(b.date));
+        enqueueSync('costHistory', ch.id, ch, false);
+      }
+      // Add default manufacturing recipe (BOM)
+      const rec = { productKey: key, name, materials: [], bottleCost: 0, capCost: 0, stickerCost: 0, batchQty: 100 };
+      DB.recipes.push(rec);
+      enqueueSync('recipes', key, rec, false);
+      // Add to Tax Invoice products list
+      DB.taxProducts.push({ name: taxName, price, batchNo, expDate, productKey: key });
+    } else {
+      const p = DB.products[idx];
+      p.name = name;
+      const oldP = getLatestPrice(p.key, '');
+      const oldC = getLatestCost(p.key, '');
+      if (price > 0 && Math.abs(price - oldP) > 0.001) {
+        const ph = { id: nextId(DB.priceHistory, 'ph'), date: d, prices: { [p.key]: price } };
+        DB.priceHistory.push(ph);
+        DB.priceHistory.sort((a,b)=>a.date.localeCompare(b.date));
+        enqueueSync('priceHistory', ph.id, ph, false);
+      }
+      if (cost > 0 && Math.abs(cost - oldC) > 0.001) {
+        const ch = { id: nextId(DB.costHistory, 'ch'), date: d, costs: { [p.key]: cost } };
+        DB.costHistory.push(ch);
+        DB.costHistory.sort((a,b)=>a.date.localeCompare(b.date));
+        enqueueSync('costHistory', ch.id, ch, false);
+      }
+      const tp = DB.taxProducts.find(t => t.productKey === p.key);
+      if (tp) { tp.name = taxName; if (price > 0) tp.price = price; tp.batchNo = batchNo; tp.expDate = expDate; }
+      else DB.taxProducts.push({ name: taxName, price, batchNo, expDate, productKey: p.key });
+      const rec = DB.recipes.find(r => r.productKey === p.key);
+      if (rec) { rec.name = name; enqueueSync('recipes', p.key, rec, false); }
+    }
+    STATE.taxInv.rows = [];
+    syncLists();
+    await saveDB();
+    closeModal();
+    renderView();
+  }
+  async function deleteProduct(idx) {
+    const p = DB.products[idx];
+    if (!p) return;
+    if (!confirm(`حذف الصنف "${p.name}" من القائمة؟ (بيانات الفواتير القديمة ستبقى محفوظة)`)) return;
+    DB.products.splice(idx, 1);
+    DB.taxProducts = DB.taxProducts.filter(t => t.productKey !== p.key);
+    STATE.taxInv.rows = [];
+    syncLists();
+    await saveDB();
+    renderView();
+  }
+
+  // ---- Governorates CRUD ----
+  function openGovModal(idx = null) {
+    const g = (idx !== null && DB.governorates[idx]) ? DB.governorates[idx] : '';
+    openModal(idx===null ? 'إضافة محافظة جديدة' : 'تعديل اسم المحافظة', `
+      <div class="field"><label>اسم المحافظة *</label><input id="gv_name" value="${esc(g)}" placeholder="مثال: الجيزة / الغربية / الدقهلية" /></div>
+    `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveGov(${idx===null?'null':idx})">💾 حفظ</button>`, true);
+  }
+  async function saveGov(idx) {
+    const name = document.getElementById('gv_name').value.trim();
+    if (!name) { toast('أدخل اسم المحافظة'); return; }
+    if (idx === null) {
+      if (!DB.governorates.includes(name)) DB.governorates.push(name);
+    } else {
+      const old = DB.governorates[idx];
+      DB.governorates[idx] = name;
+      if (old !== name) {
+        Object.keys(DB.cityMap).forEach(c => { if (DB.cityMap[c] === old) DB.cityMap[c] = name; });
+        DB.customers.forEach(c => { if (c.governorate === old) { c.governorate = name; enqueueSync('customers', c.id, c, false); } });
+        DB.sales.forEach(s => { if (s.governorate === old) { s.governorate = name; enqueueSync('sales', s.id, s, false); } });
+        DB.collections.forEach(k => { if (k.governorate === old) { k.governorate = name; enqueueSync('collections', k.id, k, false); } });
+      }
+    }
+    ensureMasterData();
+    syncLists();
+    await saveDB();
+    closeModal();
+    renderView();
+  }
+  async function deleteGov(idx) {
+    const g = DB.governorates[idx];
+    if (!g || !confirm(`حذف محافظة "${g}" من القائمة؟`)) return;
+    DB.governorates.splice(idx, 1);
+    syncLists();
+    await saveDB();
+    renderView();
+  }
+
+  // ---- Cities / Centers CRUD ----
+  function openCityModal(idx = null) {
+    const c = (idx !== null && DB.cities[idx]) ? DB.cities[idx] : '';
+    const g = c ? (DB.cityMap[c] || '') : (STATE.adminGovFilter || '');
+    openModal(idx===null ? 'إضافة مركز / منطقة جديدة' : 'تعديل المركز / المنطقة', `
+      <div class="grid" style="gap:10px;">
+        <div class="field"><label>اسم المركز / المنطقة *</label><input id="ct_name" value="${esc(c)}" placeholder="مثال: كفر شكر / قليوب / بلبيس" /></div>
+        <div class="field"><label>المحافظة التابعة لها</label>
+          <input id="ct_gov" list="dlGovs" value="${esc(g)}" placeholder="اختر أو اكتب اسم المحافظة" />
+        </div>
+        <div class="fs-12 muted">عند اختيار هذا المركز في أي فاتورة أو عميل أو تحصيل، ستُعبّأ المحافظة تلقائياً، وسيظهر مباشرة في تقارير المراكز والمناطق.</div>
+      </div>
+    `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveCity(${idx===null?'null':idx})">💾 حفظ</button>`, true);
+  }
+  async function saveCity(idx) {
+    const name = document.getElementById('ct_name').value.trim();
+    const gov = document.getElementById('ct_gov').value.trim();
+    if (!name) { toast('أدخل اسم المركز أو المنطقة'); return; }
+    if (idx === null) {
+      if (!DB.cities.includes(name)) DB.cities.push(name);
+    } else {
+      const old = DB.cities[idx];
+      DB.cities[idx] = name;
+      if (old !== name) {
+        delete DB.cityMap[old];
+        DB.customers.forEach(c => { if (c.city === old) { c.city = name; if (gov) c.governorate = gov; enqueueSync('customers', c.id, c, false); } });
+        DB.sales.forEach(s => { if (s.city === old) { s.city = name; if (gov) s.governorate = gov; enqueueSync('sales', s.id, s, false); } });
+        DB.collections.forEach(k => { if (k.city === old) { k.city = name; if (gov) k.governorate = gov; enqueueSync('collections', k.id, k, false); } });
+      }
+    }
+    if (gov) {
+      if (!DB.governorates.includes(gov)) DB.governorates.push(gov);
+      DB.cityMap[name] = gov;
+    }
+    ensureMasterData();
+    syncLists();
+    await saveDB();
+    closeModal();
+    renderView();
+  }
+  async function deleteCity(idx) {
+    const c = DB.cities[idx];
+    if (!c || !confirm(`حذف المركز "${c}" من القائمة؟`)) return;
+    DB.cities.splice(idx, 1);
+    delete DB.cityMap[c];
+    syncLists();
+    await saveDB();
+    renderView();
+  }
+
+  // ---- Warehouses CRUD ----
+  function openWarehouseModal() {
+    openModal('إضافة مخزن جديد', `
+      <div class="field"><label>اسم المخزن *</label><input id="wh_name" placeholder="مثال: مخزن بنها / فرع شبين" /></div>
+    `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveWarehouse()">💾 حفظ</button>`, true);
+  }
+  async function saveWarehouse() {
+    const name = document.getElementById('wh_name').value.trim();
+    if (!name) { toast('أدخل اسم المخزن'); return; }
+    if (!DB.warehouses.includes(name)) DB.warehouses.push(name);
+    syncLists();
+    await saveDB();
+    closeModal();
+    renderView();
+  }
+  async function deleteWarehouse(idx) {
+    const w = DB.warehouses[idx];
+    if (!w || w === 'الرئيسي') return;
+    if (!confirm(`حذف مخزن "${w}" من القائمة؟`)) return;
+    DB.warehouses.splice(idx, 1);
+    syncLists();
+    await saveDB();
+    renderView();
+  }
+
+  // =========================================================================
+  // 11C. WHATSAPP SHARING (Invoices & Account Statements) & REPORT CSV
+  // =========================================================================
+  function normalizeWaPhone(raw) {
+    let digits = String(raw || '').replace(/\D+/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('00')) digits = digits.slice(2);
+    if (digits.startsWith('0') && digits.length === 11) digits = '2' + digits; // Egypt +20
+    return digits;
+  }
+  function openWhatsAppText(text, phoneRaw = '') {
+    const ph = normalizeWaPhone(phoneRaw);
+    const enc = encodeURIComponent(text);
+    const url = ph ? `https://wa.me/${ph}?text=${enc}` : `https://wa.me/?text=${enc}`;
+    window.open(url, '_blank', 'noopener');
+  }
+  function buildTaxInvoiceText() {
+    ensureTaxRows();
+    const inv = STATE.taxInv;
+    const prevBal = inv.customer ? getCustomerBalance(inv.customer).balance : 0;
+    const d = Number(inv.discount) || 0;
+    let invTotal = 0;
+    const lines = [
+      `*${DB.meta.company} — ${DB.meta.companyAr}*`,
+      `${DB.meta.address}`,
+      `ت: ${DB.meta.phone} | س.ت: ${DB.meta.cr}`,
+      `ب.ض: ${DB.meta.taxId}`,
+      `━━━━━━━━━━━━━━`,
+      `*فاتورة رقم:* ${inv.invoiceNo}`,
+      `*التاريخ:* ${inv.date}`,
+      `*العميل:* ${inv.customer || '—'}`,
+      inv.address ? `*العنوان:* ${inv.address}` : '',
+      `*الخصم:* ${Math.round(d*100)}%`,
+      `━━━━━━━━━━━━━━`,
+      `*الأصناف:*`
+    ].filter(Boolean);
+    let idx = 0;
+    for (const r of inv.rows) {
+      const q = Number(r.qty) || 0;
+      const b = Number(r.bonus) || 0;
+      if (q <= 0 && b <= 0) continue;
+      idx++;
+      const lineTot = q * (Number(r.price)||0) * (1 - d);
+      invTotal += lineTot;
+      let detail = `${idx}) *${r.name}*\n   كمية: ${q}`;
+      if (b > 0) detail += ` + بونص: ${b}`;
+      detail += ` | سعر: ${fmt(r.price)} | الصافي: *${fmt(lineTot)}*`;
+      if (r.batchNo || r.expDate) detail += `\n   تشغيلة: ${r.batchNo||'—'} | صلاحية: ${r.expDate||'—'}`;
+      lines.push(detail);
+    }
+    if (idx === 0) lines.push('(لم يتم تحديد أصناف)');
+    lines.push(`━━━━━━━━━━━━━━`);
+    lines.push(`*حساب الفاتورة:* ${fmt(invTotal)} ج.م`);
+    lines.push(`*الحساب السابق:* ${fmt(prevBal)} ج.م`);
+    lines.push(`*إجمالي المديونية:* *${fmt(prevBal + invTotal)} ج.م*`);
+    lines.push(`━━━━━━━━━━━━━━`);
+    lines.push(DB.meta.note || '');
+    return lines.join('\n');
+  }
+  function sendTaxInvoiceWhatsApp() {
+    const phone = document.getElementById('tax_wa_phone')?.value || STATE.taxInv.phone || '';
+    STATE.taxInv.phone = phone;
+    openWhatsAppText(buildTaxInvoiceText(), phone);
+  }
+  function copyTaxInvoiceText() {
+    const txt = buildTaxInvoiceText();
+    navigator.clipboard?.writeText(txt).then(() => toast('تم نسخ نص الفاتورة')).catch(() => prompt('انسخ نص الفاتورة:', txt));
+  }
+  function sendSaleWhatsApp(id) {
+    const s = DB.sales.find(x => eqId(x.id, id));
+    if (!s) { toast('لم يتم العثور على الفاتورة'); return; }
+    const bal = getCustomerBalance(s.customer);
+    const lines = [
+      `*${DB.meta.company} — ${DB.meta.companyAr}*`,
+      `ت: ${DB.meta.phone} | س.ت: ${DB.meta.cr}`,
+      `━━━━━━━━━━━━━━`,
+      `*فاتورة مبيعات #${s.invoiceNo || s.id}*`,
+      `*التاريخ:* ${s.date}`,
+      `*العميل:* ${s.customer}`,
+      (s.city || s.governorate) ? `*المنطقة:* ${[s.city, s.governorate].filter(Boolean).join(' - ')}` : '',
+      s.warehouse ? `*المخزن:* ${s.warehouse}` : '',
+      `*الخصم:* ${fmtPct(s.discount)}${s.cashDiscount ? ` + نقدي ${fmtPct(s.cashDiscount)}` : ''}`,
+      `━━━━━━━━━━━━━━`,
+      `*الأصناف:*`
+    ].filter(Boolean);
+    let idx = 0;
+    for (const p of DB.products) {
+      const q = Number(s.items[p.key]) || 0;
+      const b = Number(s.bonuses[p.key]) || 0;
+      if (q <= 0 && b <= 0) continue;
+      idx++;
+      const pr = getLatestPrice(p.key, s.date);
+      const sub = q * pr * (1 - (s.discount||0)) * (1 - (s.cashDiscount||0));
+      let l = `${idx}) *${p.name}* — كمية: ${q}`;
+      if (b > 0) l += ` + بونص: ${b}`;
+      l += ` | سعر: ${fmt(pr)} | صافي: ${fmt(sub)}`;
+      lines.push(l);
+    }
+    if (idx === 0) lines.push('(إجمالي بدون تفصيل أصناف)');
+    lines.push(`━━━━━━━━━━━━━━`);
+    lines.push(`*إجمالي الفاتورة:* *${fmt(s.total)} ج.م*`);
+    lines.push(`*إجمالي مديونية الحساب:* ${fmt(bal.balance)} ج.م`);
+    lines.push(DB.meta.note || '');
+    openWhatsAppText(lines.join('\n'), '');
+  }
+  function sendStatementWhatsApp(customer) {
+    const bal = getCustomerBalance(customer);
+    const lastSales = DB.sales.filter(s => s.customer === customer).sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0, 5);
+    const lastCols = DB.collections.filter(c => c.customer === customer).sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0, 5);
+    const lines = [
+      `*كشف حساب — ${DB.meta.companyAr}*`,
+      `*العميل:* ${customer}`,
+      `*التاريخ:* ${todayStr()}`,
+      `━━━━━━━━━━━━━━`,
+      `*إجمالي المبيعات:* ${fmt(bal.sales)} ج.م`,
+      `*إجمالي التحصيلات:* ${fmt(bal.cols)} ج.م`,
+      `*المديونية الحالية:* *${fmt(bal.balance)} ج.م*`,
+    ];
+    if (lastSales.length) {
+      lines.push(`━━━━━━━━━━━━━━`, `*آخر فواتير:*`);
+      lastSales.forEach(s => lines.push(`• ${s.date}: ${fmt(s.total)} ج.م`));
+    }
+    if (lastCols.length) {
+      lines.push(`*آخر تحصيلات:*`);
+      lastCols.forEach(c => lines.push(`• ${c.date}: ${fmt(c.amount)} ج.م`));
+    }
+    openWhatsAppText(lines.join('\n'), '');
+  }
+  function exportCenterReportCSV(city) {
+    const yr = STATE.year;
+    const rep = getCenterComprehensiveReport(city, yr);
+    const hdr = ['الصيدلية/المخزن','النوع',`مبيعات ${yr}`,`تحصيلات ${yr}`,'مبيعات تراكمية','تحصيلات تراكمية','المديونية الحالية',...MONTHS_AR.map(m=>`مبيعات ${m}`),...MONTHS_AR.map(m=>`تحصيل ${m}`)];
+    const lines = [hdr.map(csvCell).join(',')];
+    for (const r of rep.rows) {
+      lines.push([r.name, r.isWarehouse?'مخزن':'صيدلية', Math.round(r.yrSales*100)/100, Math.round(r.yrCols*100)/100, Math.round(r.allSales*100)/100, Math.round(r.allCols*100)/100, Math.round(r.balance*100)/100, ...r.mSales.map(v=>Math.round(v)), ...r.mCols.map(v=>Math.round(v))].map(csvCell).join(','));
+    }
+    downloadFile(`center_${city}_${yr}.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+  }
+  function exportMatrixReportCSV(tab) {
+    const yr = STATE.year;
+    const isCenter = tab === 'centers';
+    const isReg = tab === 'regions';
+    const isCol = STATE.reportMetric === 'collections' && (isCenter || isReg);
+    const arrSrc = isCol ? DB.collections : DB.sales;
+    const valF = isCol ? 'amount' : 'total';
+    const govFilter = isCenter ? (STATE.reportCityGov || '') : '';
+    const byKey = {};
+    for (const s of arrSrc) {
+      if (!s.date || !s.date.startsWith(yr+'-')) continue;
+      if (govFilter && (s.governorate||'') !== govFilter) continue;
+      const key = isCenter ? (s.city||'غير محدد') : (isReg ? (s.governorate||'غير محدد') : (s.customer||'غير محدد'));
+      const m = parseInt(s.date.slice(5,7),10)-1;
+      if (!byKey[key]) byKey[key] = Array(12).fill(0);
+      if (m>=0 && m<12) byKey[key][m] += Number(s[valF])||0;
+    }
+    const hdr = [isCenter?'المركز/المنطقة':(isReg?'المحافظة':'العميل'), ...(isCenter?['المحافظة']:[]), ...MONTHS_AR, 'الإجمالي'];
+    const lines = [hdr.map(csvCell).join(',')];
+    Object.entries(byKey).sort((a,b)=>b[1].reduce((x,y)=>x+y,0)-a[1].reduce((x,y)=>x+y,0)).forEach(([k, arr]) => {
+      const tot = arr.reduce((x,y)=>x+y,0);
+      lines.push([k, ...(isCenter?[DB.cityMap[k]||'']:[]), ...arr.map(v=>Math.round(v*100)/100), Math.round(tot*100)/100].map(csvCell).join(','));
+    });
+    downloadFile(`report_${tab}_${yr}.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+  }
+
+
+  // =========================================================================
+  // 11D. UNIVERSAL PURE-JS A4 ARABIC PDF ENGINE (Zero CDN • 100% Offline)
+  // Supports Portrait & Landscape A4, Multi-Page pagination, and EVERY screen!
+  // =========================================================================
+  function buildMultiPagePdfFromJpegs(pages) {
+    // pages: [{ bytes: Uint8Array, width: number, height: number, landscape: boolean }]
+    const enc = new TextEncoder();
+    const parts = [];
+    const offsets = [0]; // obj 0 free
+    let length = 0;
+
+    const pushBytes = (u8) => { parts.push(u8); length += u8.byteLength; };
+    const pushStr = (s) => pushBytes(enc.encode(s));
+
+    pushStr('%PDF-1.4\n');
+    pushBytes(new Uint8Array([0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A]));
+
+    // Object numbering:
+    // 1: Catalog, 2: Pages
+    // For page i (0..N-1): pageObj = 3 + i*3, imgObj = 4 + i*3, contentObj = 5 + i*3
+    const kids = pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ');
+
+    offsets.push(length); // obj 1
+    pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+
+    offsets.push(length); // obj 2
+    pushStr(`2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>\nendobj\n`);
+
+    pages.forEach((pg, i) => {
+      const pageObj = 3 + i * 3;
+      const imgObj = 4 + i * 3;
+      const contObj = 5 + i * 3;
+      const PW = pg.landscape ? 841.89 : 595.28;
+      const PH = pg.landscape ? 595.28 : 841.89;
+      const contentStream = `q ${PW} 0 0 ${PH} 0 0 cm /Im0 Do Q\n`;
+      const contentBytes = enc.encode(contentStream);
+
+      offsets.push(length); // pageObj
+      pushStr(`${pageObj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${imgObj} 0 R >> >> /Contents ${contObj} 0 R >>\nendobj\n`);
+
+      offsets.push(length); // imgObj
+      pushStr(`${imgObj} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pg.width} /Height ${pg.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${pg.bytes.byteLength} >>\nstream\n`);
+      pushBytes(pg.bytes);
+      pushStr('\nendstream\nendobj\n');
+
+      offsets.push(length); // contObj
+      pushStr(`${contObj} 0 obj\n<< /Length ${contentBytes.byteLength} >>\nstream\n`);
+      pushBytes(contentBytes);
+      pushStr('endstream\nendobj\n');
+    });
+
+    const xrefOffset = length;
+    pushStr(`xref\n0 ${offsets.length}\n`);
+    pushStr('0000000000 65535 f \n');
+    for (let i = 1; i < offsets.length; i++) {
+      pushStr(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
+    }
+    pushStr(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+
+    return new Blob(parts, { type: 'application/pdf' });
+  }
+
+  function buildPdfFromJpegBytes(jpegBytes, imgW, imgH, landscape = false) {
+    return buildMultiPagePdfFromJpegs([{ bytes: jpegBytes, width: imgW, height: imgH, landscape }]);
+  }
+
+  function dataUrlToUint8(dataUrl) {
+    const b64 = dataUrl.split(',')[1];
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function drawRoundedRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function pdfText(ctx, text, x, y, opts = {}) {
+    ctx.save();
+    ctx.font = opts.font || '20px "Segoe UI", Tahoma, Arial, sans-serif';
+    ctx.fillStyle = opts.color || '#0f172a';
+    ctx.direction = opts.dir || 'rtl';
+    ctx.textAlign = opts.align || 'right';
+    ctx.textBaseline = opts.baseline || 'middle';
+    ctx.fillText(String(text ?? ''), x, y, opts.maxWidth);
+    ctx.restore();
+  }
+
+  // Render 1 or more crisp A4 canvases (Portrait OR Landscape) for any document model!
+  function renderDocCanvases(doc) {
+    const landscape = !!doc.landscape;
+    const W = landscape ? 1754 : 1240;
+    const H = landscape ? 1240 : 1754;
+    const PAD = landscape ? 48 : 60;
+    const tableW = W - PAD * 2;
+    const cols = doc.columns;
+    const colCount = cols.length;
+    const allRows = (doc.rows && doc.rows.length) ? doc.rows : [cols.map((_, i) => i === 0 ? '(لا توجد بيانات)' : '—')];
+
+    // Row height & rows per page tuned for sharp print readability
+    const maxPages = doc.maxPages || 6;
+    const hdrH = landscape ? 44 : 52;
+    const rowH = landscape ? 36 : (allRows.length > 16 ? 38 : 48);
+    const hasFooterSig = !doc.hideSignatures;
+    const firstTop = landscape ? 210 : 326;
+    const contTop = landscape ? 110 : 130;
+    const bottomReserveFirst = doc.summary && doc.summary.length ? (landscape ? 148 : 250) : (landscape ? 84 : 120);
+    const bottomReserveLast = (doc.summary && doc.summary.length ? (landscape ? 148 : 160) : 40) + (hasFooterSig && !landscape ? 130 : 60);
+
+    const availSingle = H - firstTop - hdrH - bottomReserveLast;
+    const singleMaxRows = Math.max(5, Math.floor(availSingle / rowH));
+
+    // Split into pages
+    const pageSlices = [];
+    if (allRows.length <= singleMaxRows) {
+      pageSlices.push({ rows: allRows, isFirst: true, isLast: true });
+    } else {
+      const availFirst = H - firstTop - hdrH - 76;
+      const rFirst = Math.max(5, Math.floor(availFirst / rowH));
+      const availMid = H - contTop - hdrH - 76;
+      const rMid = Math.max(6, Math.floor(availMid / rowH));
+      let idx = 0, pNum = 0;
+      while (idx < allRows.length && pNum < maxPages) {
+        const cap = (pNum === 0) ? rFirst : rMid;
+        const slice = allRows.slice(idx, idx + cap);
+        idx += slice.length;
+        pNum++;
+        pageSlices.push({ rows: slice, isFirst: pNum === 1, isLast: idx >= allRows.length || pNum >= maxPages });
+      }
+      if (idx < allRows.length) {
+        pageSlices[pageSlices.length - 1].truncatedNote = `عرض أول ${idx} من ${allRows.length} صف (للكل استخدم تصدير CSV)`;
+      }
+    }
+
+    const totalPages = pageSlices.length;
+    const canvases = pageSlices.map((pg, pIdx) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#0f766e';
+      ctx.fillRect(0, 0, W, 14);
+
+      if (pg.isFirst) {
+        // Full Company Header
+        const emSize = landscape ? 58 : 74;
+        const emX = W - PAD - emSize, emY = landscape ? 36 : 52;
+        ctx.fillStyle = '#0f766e';
+        drawRoundedRect(ctx, emX, emY, emSize, emSize, 14);
+        ctx.fill();
+        pdfText(ctx, 'B', emX + emSize/2, emY + emSize/2 + 2, { dir: 'ltr', align: 'center', color: '#ffffff', font: `bold ${landscape?36:44}px "Segoe UI", Arial, sans-serif` });
+
+        pdfText(ctx, `${DB.meta.company} — ${DB.meta.companyAr}`, emX - 16, emY + 20, { font: `bold ${landscape?28:32}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f766e' });
+        pdfText(ctx, DB.meta.address || '', emX - 16, emY + (landscape?48:56), { font: `${landscape?16:19}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#475569' });
+
+        pdfText(ctx, `س.ت: ${DB.meta.cr || ''}  |  ت: ${DB.meta.phone || ''}`, PAD, emY + 18, { align: 'left', font: `bold ${landscape?16:19}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#334155' });
+        pdfText(ctx, `ب.ض: ${DB.meta.taxId || ''}`, PAD, emY + (landscape?46:50), { align: 'left', font: `bold ${landscape?16:19}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#334155' });
+
+        const bannerY = landscape ? 112 : 162;
+        const bannerH = landscape ? 82 : 136;
+        ctx.fillStyle = '#f0fdfa';
+        ctx.strokeStyle = '#99f6e4';
+        ctx.lineWidth = 2;
+        drawRoundedRect(ctx, PAD, bannerY, tableW, bannerH, 12);
+        ctx.fill();
+        ctx.stroke();
+
+        pdfText(ctx, doc.title, W - PAD - 20, bannerY + (landscape?27:34), { font: `bold ${landscape?24:27}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f766e', maxWidth: tableW - 280 });
+        pdfText(ctx, `${doc.docNoLabel || 'رقم'}: ${doc.docNo || todayStr()}`, PAD + 20, bannerY + (landscape?27:34), { align: 'left', font: `bold ${landscape?18:22}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f172a' });
+
+        if (doc.customer) {
+          pdfText(ctx, `العميل: ${doc.customer}`, W - PAD - 20, bannerY + (landscape?58:78), { font: `bold ${landscape?18:22}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f172a', maxWidth: tableW * 0.6 });
+          pdfText(ctx, `التاريخ: ${doc.date || todayStr()}`, PAD + 20, bannerY + (landscape?58:78), { align: 'left', font: `${landscape?17:20}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#334155' });
+        } else if (doc.subtitle) {
+          pdfText(ctx, doc.subtitle, W - PAD - 20, bannerY + (landscape?58:78), { font: `${landscape?17:20}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#334155', maxWidth: tableW - 280 });
+          pdfText(ctx, `التاريخ: ${doc.date || todayStr()}`, PAD + 20, bannerY + (landscape?58:78), { align: 'left', font: `${landscape?17:20}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#334155' });
+        }
+
+        const metaParts = [];
+        if (doc.address) metaParts.push(`العنوان: ${doc.address}`);
+        if (doc.warehouse) metaParts.push(`المخزن: ${doc.warehouse}`);
+        if (doc.discountLabel) metaParts.push(`الخصم: ${doc.discountLabel}`);
+        if (metaParts.length && !landscape) {
+          pdfText(ctx, metaParts.join('   |   '), W - PAD - 20, bannerY + 112, { font: '18px "Segoe UI", Tahoma, Arial, sans-serif', color: '#475569', maxWidth: tableW - 40 });
+        }
+      } else {
+        // Compact Continuation Header
+        pdfText(ctx, `${DB.meta.companyAr} — ${doc.title} (تابع)`, W - PAD, 56, { font: 'bold 22px "Segoe UI", Tahoma, Arial, sans-serif', color: '#0f766e', maxWidth: tableW - 220 });
+        pdfText(ctx, `صفحة ${pIdx + 1} من ${totalPages}`, PAD, 56, { align: 'left', font: 'bold 18px "Segoe UI", Tahoma, Arial, sans-serif', color: '#475569' });
+        ctx.strokeStyle = '#0f766e'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(PAD, 84); ctx.lineTo(W - PAD, 84); ctx.stroke();
+      }
+
+      // Column Geometry (RTL)
+      const tableTop = pg.isFirst ? firstTop : contTop;
+      const colRects = [];
+      let rx = W - PAD;
+      for (const c of cols) {
+        const cw = tableW * c.frac;
+        rx -= cw;
+        colRects.push({ ...c, x: rx, w: cw });
+      }
+
+      // Table Header
+      ctx.fillStyle = '#0f766e';
+      ctx.fillRect(PAD, tableTop, tableW, hdrH);
+      const hdrFontSz = colCount >= 12 ? (landscape ? 14 : 12) : (colCount >= 8 ? 16 : 19);
+      for (const cr of colRects) {
+        pdfText(ctx, cr.label, cr.x + cr.w/2, tableTop + hdrH/2, {
+          align: 'center', color: '#ffffff',
+          font: `bold ${hdrFontSz}px "Segoe UI", Tahoma, Arial, sans-serif`, maxWidth: cr.w - 6
+        });
+      }
+
+      // Table Body Rows
+      const bodyFontSz = colCount >= 12 ? (landscape ? 14 : 12) : (colCount >= 8 ? 15 : (rowH < 40 ? 16 : 19));
+      let cy = tableTop + hdrH;
+      pg.rows.forEach((vals, rIdx) => {
+        const isTotalRow = (pg.isLast && doc.hasTotalRow && rIdx === pg.rows.length - 1);
+        ctx.fillStyle = isTotalRow ? '#e6f7f4' : ((rIdx % 2 === 1) ? '#f8fafc' : '#ffffff');
+        ctx.fillRect(PAD, cy, tableW, rowH);
+        ctx.strokeStyle = isTotalRow ? '#0f766e' : '#cbd5e1';
+        ctx.lineWidth = isTotalRow ? 1.8 : 1;
+        ctx.strokeRect(PAD, cy, tableW, rowH);
+        colRects.forEach((cr, ci) => {
+          if (ci > 0) {
+            ctx.beginPath(); ctx.moveTo(cr.x + cr.w, cy); ctx.lineTo(cr.x + cr.w, cy + rowH); ctx.stroke();
+          }
+          const isLast = ci === colRects.length - 1;
+          const align = cr.align || 'center';
+          const tx = align === 'right' ? cr.x + cr.w - 8 : (align === 'left' ? cr.x + 8 : cr.x + cr.w/2);
+          pdfText(ctx, vals[ci], tx, cy + rowH/2, {
+            dir: cr.dir || 'rtl', align,
+            font: `${(isTotalRow || ci===0 || isLast)?'bold ':''}${bodyFontSz}px "Segoe UI", Tahoma, Arial, sans-serif`,
+            color: (isTotalRow || (isLast && doc.accentLastCol)) ? '#0f766e' : '#0f172a',
+            maxWidth: cr.w - 10
+          });
+        });
+        cy += rowH;
+      });
+      ctx.strokeStyle = '#0f766e'; ctx.lineWidth = 2;
+      ctx.strokeRect(PAD, tableTop, tableW, hdrH + pg.rows.length * rowH);
+
+      if (pg.truncatedNote) {
+        pdfText(ctx, pg.truncatedNote, W / 2, cy + 20, { align: 'center', font: 'bold 15px "Segoe UI", Tahoma, Arial, sans-serif', color: '#d97706' });
+      }
+
+      // Summary Box + Signatures on last page
+      if (pg.isLast && doc.summary && doc.summary.length) {
+        const sumH = landscape ? 88 : 106;
+        const sumY = Math.min(cy + (pg.truncatedNote ? 38 : 24), H - sumH - (hasFooterSig && !landscape ? 145 : 70));
+        ctx.fillStyle = '#f8fafc';
+        ctx.strokeStyle = '#0f766e';
+        ctx.lineWidth = 2.2;
+        drawRoundedRect(ctx, PAD, sumY, tableW, sumH, 12);
+        ctx.fill();
+        ctx.stroke();
+
+        const sw = tableW / doc.summary.length;
+        doc.summary.forEach((it, i) => {
+          const sx = W - PAD - sw * (i + 1);
+          if (i > 0) {
+            ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.4;
+            ctx.beginPath(); ctx.moveTo(sx + sw, sumY + 14); ctx.lineTo(sx + sw, sumY + sumH - 14); ctx.stroke();
+          }
+          pdfText(ctx, it.label, sx + sw/2, sumY + (landscape?27:32), { align: 'center', font: `bold ${landscape?16:18}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#475569', maxWidth: sw - 16 });
+          pdfText(ctx, it.value, sx + sw/2, sumY + (landscape?61:70), { dir: 'ltr', align: 'center', font: `bold ${landscape?23:26}px "Segoe UI", Tahoma, Arial, sans-serif`, color: it.color || '#0f172a', maxWidth: sw - 16 });
+        });
+
+        if (hasFooterSig && !landscape && sumY < H - 230) {
+          const sigY = H - 180;
+          pdfText(ctx, 'مندوب البيع', W - PAD - 120, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
+          pdfText(ctx, 'مدير البيع / الحسابات', W/2, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
+          pdfText(ctx, 'استلمت بحالة جيدة', PAD + 140, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
+          ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.4;
+          [[W-PAD-220,W-PAD-20],[W/2-110,W/2+110],[PAD+20,PAD+260]].forEach(([x1,x2])=>{
+            ctx.beginPath(); ctx.moveTo(x1, sigY+40); ctx.lineTo(x2, sigY+40); ctx.stroke();
+          });
+        }
+      }
+
+      // Footer bar on every page
+      pdfText(ctx, doc.footerNote || DB.meta.note || '', W - PAD, H - 30, { font: `${landscape?13:15}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#64748b', maxWidth: tableW - 260 });
+      pdfText(ctx, `صفحة ${pIdx + 1}/${totalPages}  •  ${todayStr()}`, PAD, H - 30, { align: 'left', font: `bold ${landscape?13:15}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#64748b' });
+
+      return canvas;
+    });
+    return { canvases, landscape };
+  }
+
+  function renderInvoiceCanvas(doc) {
+    return renderDocCanvases(doc).canvases[0];
+  }
+
+  function docToPdfBlob(doc) {
+    const { canvases, landscape } = renderDocCanvases(doc);
+    const pages = canvases.map(c => ({
+      bytes: dataUrlToUint8(c.toDataURL('image/jpeg', 0.88)),
+      width: c.width,
+      height: c.height,
+      landscape
+    }));
+    return buildMultiPagePdfFromJpegs(pages);
+  }
+
+  // Helper to equalize column widths nicely
+  function equalCols(defs) {
+    const total = defs.reduce((a, d) => a + d.w, 0);
+    return defs.map(d => ({ label: d.label, frac: d.w / total, align: d.align || 'center', dir: d.dir || 'rtl' }));
+  }
+
+  // ---------- Universal Document Model Builder (Covers EVERY Page & Tab!) ----------
+  function openCurrentPagePdf() {
+    if (STATE.view === 'taxinvoice' && STATE.taxTab === 'invoice') return openWaPdfModal('tax');
+    if (STATE.view === 'search' && STATE.searchCustomer) return openWaPdfModal('statement', STATE.searchCustomer);
+    openWaPdfModal('page', STATE.view);
+  }
+
+  function buildDocModel(kind, ref) {
+    const yr = STATE.year;
+
+    // 1. Tax Invoice
+    if (kind === 'tax') {
+      ensureTaxRows();
+      const inv = STATE.taxInv;
+      const d = Number(inv.discount) || 0;
+      const prevBal = inv.customer ? getCustomerBalance(inv.customer).balance : 0;
+      let invTotal = 0;
+      const rows = [];
+      for (const r of inv.rows) {
+        const q = Number(r.qty) || 0, b = Number(r.bonus) || 0;
+        if (q <= 0 && b <= 0) continue;
+        const tot = q * (Number(r.price)||0) * (1 - d);
+        invTotal += tot;
+        rows.push([r.name, fmt(r.price), r.batchNo || '—', r.expDate || '—', fmtInt(q), b ? fmtInt(b) : '—', fmt(tot)]);
+      }
+      return {
+        fileName: `Bonita-Invoice-${String(inv.invoiceNo||'new').replace(/[^a-zA-Z0-9_-]/g,'')}.pdf`,
+        phone: document.getElementById('tax_wa_phone')?.value || inv.phone || '',
+        textFallback: () => buildTaxInvoiceText(),
+        title: 'فاتورة مبيعات / ضريبية',
+        docNo: inv.invoiceNo, date: inv.date, customer: inv.customer || '—',
+        address: inv.address || '', warehouse: inv.warehouse || 'الرئيسي',
+        discountLabel: `${Math.round(d*100)}%`, accentLastCol: true,
+        columns: equalCols([
+          { label: 'اسم الصنف', w: 27, align: 'right' },
+          { label: 'السعر', w: 11, dir: 'ltr' },
+          { label: 'التشغيلة', w: 14, dir: 'ltr' },
+          { label: 'الصلاحية', w: 15, dir: 'ltr' },
+          { label: 'الكمية', w: 9, dir: 'ltr' },
+          { label: 'بونص', w: 8, dir: 'ltr' },
+          { label: 'الإجمالي', w: 16, dir: 'ltr' },
+        ]),
+        rows,
+        summary: [
+          { label: 'حساب الفاتورة (ج.م)', value: fmt(invTotal), color: '#0f172a' },
+          { label: 'الحساب السابق (ج.م)', value: fmt(prevBal), color: '#334155' },
+          { label: 'إجمالي المديونية (ج.م)', value: fmt(prevBal + invTotal), color: '#0f766e' },
+        ]
+      };
+    }
+
+    // 2. Single Sale Invoice
+    if (kind === 'sale') {
+      const s = DB.sales.find(x => eqId(x.id, ref));
+      if (!s) return null;
+      const bal = getCustomerBalance(s.customer);
+      const prevBal = bal.balance - (Number(s.total)||0);
+      const rows = [];
+      for (const p of DB.products) {
+        const q = Number(s.items[p.key]) || 0, b = Number(s.bonuses[p.key]) || 0;
+        if (q <= 0 && b <= 0) continue;
+        const pr = getLatestPrice(p.key, s.date);
+        const sub = q * pr * (1 - (s.discount||0)) * (1 - (s.cashDiscount||0));
+        rows.push([p.name, fmt(pr), fmtInt(q), b ? fmtInt(b) : '—', fmt(sub)]);
+      }
+      return {
+        fileName: `Bonita-Sale-${String(s.invoiceNo||s.id).replace(/[^a-zA-Z0-9_-]/g,'')}.pdf`,
+        phone: '',
+        textFallback: () => `*${DB.meta.companyAr} — فاتورة #${s.invoiceNo||s.id}*\nالتاريخ: ${s.date}\nالعميل: ${s.customer}\nالإجمالي: *${fmt(s.total)} ج.م*\nالمديونية: ${fmt(bal.balance)} ج.م`,
+        title: 'فاتورة مبيعات',
+        docNo: s.invoiceNo || s.id, date: s.date, customer: s.customer,
+        address: [s.city, s.governorate].filter(Boolean).join(' - '), warehouse: s.warehouse || '',
+        discountLabel: fmtPct(s.discount) + (s.cashDiscount ? ` + ${fmtPct(s.cashDiscount)}` : ''),
+        accentLastCol: true,
+        columns: equalCols([
+          { label: 'اسم الصنف', w: 36, align: 'right' },
+          { label: 'السعر', w: 16, dir: 'ltr' },
+          { label: 'الكمية', w: 14, dir: 'ltr' },
+          { label: 'بونص', w: 12, dir: 'ltr' },
+          { label: 'الصافي', w: 22, dir: 'ltr' },
+        ]),
+        rows,
+        summary: [
+          { label: 'إجمالي الفاتورة (ج.م)', value: fmt(s.total), color: '#0f172a' },
+          { label: 'الحساب السابق (ج.م)', value: fmt(prevBal), color: '#334155' },
+          { label: 'المديونية الإجمالية (ج.م)', value: fmt(bal.balance), color: '#0f766e' },
+        ]
+      };
+    }
+
+    // 3. Customer Statement
+    if (kind === 'statement') {
+      const cust = ref;
+      const bal = getCustomerBalance(cust);
+      const custMeta = DB.customers.find(c => c.name === cust);
+      const txns = [
+        ...DB.sales.filter(s => s.customer === cust).map(s => ({ date: s.date, type: 'فاتورة مبيعات', debit: Number(s.total)||0, credit: 0 })),
+        ...DB.collections.filter(c => c.customer === cust).map(c => ({ date: c.date, type: 'تحصيل دفعة', debit: 0, credit: Number(c.amount)||0 })),
+      ].sort((a,b) => (a.date||'').localeCompare(b.date||''));
+      let running = 0;
+      const withBal = txns.map(t => { running += t.debit - t.credit; return { ...t, bal: running }; });
+      const rows = withBal.map(t => [t.date, t.type, t.debit ? fmt(t.debit) : '—', t.credit ? fmt(t.credit) : '—', fmt(t.bal)]);
+      return {
+        fileName: `Bonita-Statement-${todayStr()}.pdf`,
+        phone: '',
+        textFallback: () => `*كشف حساب — ${DB.meta.companyAr}*\nالعميل: ${cust}\nالمبيعات: ${fmt(bal.sales)}\nالتحصيلات: ${fmt(bal.cols)}\nالمديونية: *${fmt(bal.balance)} ج.م*`,
+        title: `كشف حساب عميل (${withBal.length} حركة)`,
+        docNo: todayStr(), date: todayStr(), customer: cust,
+        address: custMeta ? [custMeta.city, custMeta.governorate].filter(Boolean).join(' - ') : '',
+        discountLabel: custMeta ? fmtPct(custMeta.discount) : '',
+        accentLastCol: true,
+        columns: equalCols([
+          { label: 'التاريخ', w: 18, dir: 'ltr' },
+          { label: 'البيان', w: 24, align: 'right' },
+          { label: 'مدين (مبيعات)', w: 19, dir: 'ltr' },
+          { label: 'دائن (تحصيل)', w: 19, dir: 'ltr' },
+          { label: 'الرصيد', w: 20, dir: 'ltr' },
+        ]),
+        rows,
+        summary: [
+          { label: 'إجمالي المبيعات (ج.م)', value: fmt(bal.sales), color: '#0f172a' },
+          { label: 'إجمالي التحصيلات (ج.م)', value: fmt(bal.cols), color: '#059669' },
+          { label: 'الرصيد / المديونية (ج.م)', value: fmt(bal.balance), color: bal.balance > 0 ? '#dc2626' : '#0f766e' },
+        ]
+      };
+    }
+
+    // 4. ANY PAGE / TAB PDF!
+    const page = ref || STATE.view;
+
+    // -- Dashboard --
+    if (page === 'dashboard') {
+      const totalSalesAll = DB.sales.reduce((a,s)=>a+(Number(s.total)||0),0);
+      const totalColsAll = DB.collections.reduce((a,c)=>a+(Number(c.amount)||0),0);
+      const totalExpAll = DB.expenses.reduce((a,e)=>a+(Number(e.amount)||0),0);
+      const mSales = Array(12).fill(0), mCols = Array(12).fill(0);
+      let yrS = 0, yrC = 0;
+      DB.sales.forEach(s => { if (s.date.startsWith(yr+'-')) { const m = +s.date.slice(5,7)-1; if(m>=0&&m<12) mSales[m]+=+s.total||0; yrS+=+s.total||0; }});
+      DB.collections.forEach(c => { if (c.date.startsWith(yr+'-')) { const m = +c.date.slice(5,7)-1; if(m>=0&&m<12) mCols[m]+=+c.amount||0; yrC+=+c.amount||0; }});
+      const profMat = computeYearProfits(yr);
+      const mProf = profMat.map(r => Object.values(r).reduce((a,b)=>a+b,0));
+      const yrP = mProf.reduce((a,b)=>a+b,0);
+      const invP = computeInventoryProfit().total;
+      const rows = MONTHS_AR.map((mn, i) => [mn, fmt(mSales[i],0), fmt(mCols[i],0), fmt(mSales[i]-mCols[i],0), fmt(mProf[i],0)]);
+      rows.push([`الإجمالي (${yr})`, fmt(yrS,0), fmt(yrC,0), fmt(yrS-yrC,0), fmt(yrP,0)]);
+      return {
+        fileName: `Bonita-Dashboard-${yr}.pdf`, phone: '',
+        title: `ملخص لوحة التحكم (${yr})`, docNoLabel: 'السنة', docNo: String(yr),
+        subtitle: `التراكمي — مبيعات: ${fmt(totalSalesAll,0)} | تحصيلات: ${fmt(totalColsAll,0)} | مصروفات: ${fmt(totalExpAll,0)}`,
+        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+        textFallback: () => `*ملخص بونيتا فارم (${yr})*\nالمبيعات: ${fmt(yrS,0)}\nالتحصيلات: ${fmt(yrC,0)}\nالأرباح: ${fmt(yrP,0)}\nالمديونية بالسوق: ${fmt(totalSalesAll-totalColsAll,0)}\nأرباح المخزون: ${fmt(invP,0)}`,
+        columns: equalCols([
+          { label: 'الشهر', w: 20, align: 'right' },
+          { label: 'المبيعات', w: 20, dir: 'ltr' },
+          { label: 'التحصيلات', w: 20, dir: 'ltr' },
+          { label: 'الفرق', w: 20, dir: 'ltr' },
+          { label: 'الأرباح التقديرية', w: 20, dir: 'ltr' },
+        ]),
+        rows,
+        summary: [
+          { label: `مبيعات ${yr}`, value: fmt(yrS,0), color: '#0f172a' },
+          { label: `تحصيلات ${yr}`, value: fmt(yrC,0), color: '#059669' },
+          { label: 'مديونية السوق', value: fmt(totalSalesAll-totalColsAll,0), color: '#d97706' },
+          { label: `أرباح ${yr} / مخزون`, value: `${fmt(yrP,0)}`, color: '#0f766e' },
+        ]
+      };
+    }
+
+    // -- Inventory (ALL sub-tabs: stock, warehouses, manufactured, repDeliveries, samples!) --
+    if (page === 'inventory') {
+      const { main, byWh } = computeStock();
+      const invProf = computeInventoryProfit();
+      const subWhs = Object.keys(byWh).filter(w => w !== 'الرئيسي');
+      if (STATE.invTab === 'stock') {
+        const rows = DB.products.map(p => {
+          const x = invProf.byProd[p.key];
+          const up = (x.latestPrice * DB.meta.profitFactor) - x.latestCost;
+          return [p.name, fmtInt(x.stock), ...subWhs.map(w => fmtInt(byWh[w][p.key]||0)), fmt(x.latestPrice), fmt(x.latestCost), fmt(up), fmt(x.profit, 0)];
+        });
+        const totalUnits = DB.products.reduce((a,p)=>a+(main[p.key]||0), 0);
+        const totalRepUnits = subWhs.reduce((a,w)=>a+DB.products.reduce((x,p)=>x+(byWh[w][p.key]||0),0), 0);
+        rows.push(['الإجمالي', fmtInt(totalUnits), ...subWhs.map(w=>fmtInt(DB.products.reduce((x,p)=>x+(byWh[w][p.key]||0),0))), '—', '—', '—', fmt(invProf.total, 0)]);
+        return {
+          fileName: `Bonita-Inventory-${todayStr()}.pdf`, phone: '',
+          landscape: subWhs.length > 2,
+          title: 'جرد مخازن الشركة وأرباح المخزون', docNoLabel: 'تاريخ الجرد', docNo: todayStr(),
+          subtitle: `معامل صافي الربح: ${DB.meta.profitFactor} | عدد الأصناف: ${DB.products.length}`,
+          date: todayStr(), hasTotalRow: true, accentLastCol: true,
+          textFallback: () => `*جرد مخازن ${DB.meta.companyAr} (${todayStr()})*\n` + DB.products.map(p=>`• ${p.name}: ${fmtInt(main[p.key]||0)}`).join('\n') + `\nأرباح المخزون: *${fmt(invProf.total,0)} ج.م*`,
+          columns: equalCols([
+            { label: 'الصنف', w: 20, align: 'right' },
+            { label: 'الرئيسي', w: 11, dir: 'ltr' },
+            ...subWhs.map(w => ({ label: w, w: 10, dir: 'ltr' })),
+            { label: 'آخر سعر', w: 11, dir: 'ltr' },
+            { label: 'التكلفة', w: 11, dir: 'ltr' },
+            { label: 'ربح الوحدة', w: 12, dir: 'ltr' },
+            { label: 'ربح المخزون', w: 15, dir: 'ltr' },
+          ]),
+          rows,
+          summary: [
+            { label: 'وحدات الرئيسي', value: fmtInt(totalUnits), color: '#0f172a' },
+            { label: 'وحدات المناديب', value: fmtInt(totalRepUnits), color: '#334155' },
+            { label: 'أرباح المخزون (ج.م)', value: fmt(invProf.total, 0), color: '#0f766e' },
+          ]
+        };
+      } else if (STATE.invTab === 'warehouses') {
+        const whNames = getAllCustomerNames().filter(n => n.includes('مخزن') || n.includes('شركه'));
+        const wrows = whNames.map(n => ({ name: n, ...getCustomerBalance(n) })).sort((a,b)=>b.sales-a.sales);
+        const totS = wrows.reduce((a,r)=>a+r.sales,0), totC = wrows.reduce((a,r)=>a+r.cols,0);
+        const rows = wrows.map(r => [r.name, fmt(r.sales,0), fmt(r.cols,0), fmt(r.balance,0)]);
+        rows.push(['الإجمالي', fmt(totS,0), fmt(totC,0), fmt(totS-totC,0)]);
+        return {
+          fileName: `Bonita-Warehouses-${todayStr()}.pdf`, phone: '',
+          title: 'حسابات المخازن والمديونيات', docNoLabel: 'عدد المخازن', docNo: String(wrows.length),
+          subtitle: `إجمالي حسابات المخازن حتى ${todayStr()}`, date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+          textFallback: () => `*حسابات المخازن — ${DB.meta.companyAr}*\nالمبيعات: ${fmt(totS,0)}\nالتحصيلات: ${fmt(totC,0)}\nالمديونية: ${fmt(totS-totC,0)}`,
+          columns: equalCols([
+            { label: 'اسم المخزن', w: 40, align: 'right' },
+            { label: 'المبيعات', w: 20, dir: 'ltr' },
+            { label: 'التحصيلات', w: 20, dir: 'ltr' },
+            { label: 'المديونية', w: 20, dir: 'ltr' },
+          ]),
+          rows,
+          summary: [
+            { label: 'إجمالي المبيعات', value: fmt(totS,0), color: '#0f172a' },
+            { label: 'إجمالي التحصيلات', value: fmt(totC,0), color: '#059669' },
+            { label: 'صافي المديونية', value: fmt(totS-totC,0), color: '#dc2626' },
+          ]
+        };
+      } else {
+        const mtype = STATE.invTab;
+        const label = mtype==='manufactured'?'سجل وارد التصنيع':(mtype==='repDeliveries'?'سجل تسليم بضاعة للمناديب':'سجل العينات المنصرفة');
+        const list = [...(DB.stockMovements[mtype]||[])].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+        const rows = list.map(r => [r.date, mtype==='manufactured'?'الرئيسي':(r.rep||(mtype==='repDeliveries'?'عبدالله':'الرئيسي')), Object.entries(r.items).map(([k,v])=>`${prodName(k)}:${v}`).join(' • ')]);
+        return {
+          fileName: `Bonita-${mtype}-${todayStr()}.pdf`, phone: '',
+          title: label, docNoLabel: 'عدد الحركات', docNo: String(list.length),
+          subtitle: `سجل حركات المخزون حتى ${todayStr()}`, date: todayStr(), hideSignatures: true,
+          textFallback: () => `*${label} — ${DB.meta.companyAr}* (${list.length} حركة)`,
+          columns: equalCols([
+            { label: 'التاريخ', w: 18, dir: 'ltr' },
+            { label: 'المخزن / المندوب', w: 20 },
+            { label: 'الأصناف والكميات', w: 62, align: 'right' },
+          ]),
+          rows,
+          summary: [{ label: 'إجمالي الحركات', value: String(list.length), color: '#0f766e' }]
+        };
+      }
+    }
+
+    // -- Monthly Reports (ALL 5 sub-tabs: yearly, products, customers, centers, regions!) --
+    if (page === 'reports') {
+      if (STATE.reportTab === 'yearly') {
+        const years = getAllYears().sort((a,b)=>a-b);
+        const sMat = {}, cMat = {};
+        years.forEach(y => { sMat[y]=Array(12).fill(0); cMat[y]=Array(12).fill(0); });
+        DB.sales.forEach(s => { const y=+((s.date||'').slice(0,4)), m=+((s.date||'').slice(5,7))-1; if(sMat[y]&&m>=0&&m<12) sMat[y][m]+=+s.total||0; });
+        DB.collections.forEach(c => { const y=+((c.date||'').slice(0,4)), m=+((c.date||'').slice(5,7))-1; if(cMat[y]&&m>=0&&m<12) cMat[y][m]+=+c.amount||0; });
+        const rows = [];
+        MONTHS_AR.forEach((mn, m) => rows.push([mn + ' (مبيعات)', ...years.map(y=>fmt(sMat[y][m],0))]));
+        rows.push(['إجمالي المبيعات', ...years.map(y=>fmt(sMat[y].reduce((a,b)=>a+b,0),0))]);
+        MONTHS_AR.forEach((mn, m) => rows.push([mn + ' (تحصيل)', ...years.map(y=>fmt(cMat[y][m],0))]));
+        rows.push(['إجمالي التحصيل', ...years.map(y=>fmt(cMat[y].reduce((a,b)=>a+b,0),0))]);
+        return {
+          fileName: `Bonita-Yearly-Report.pdf`, phone: '', landscape: true,
+          title: 'تقرير المبيعات والتحصيلات السنوية (2020–2026)', docNoLabel: 'التاريخ', docNo: todayStr(),
+          subtitle: 'مقارنة شهرية شاملة لكل السنوات', date: todayStr(), hasTotalRow: true, hideSignatures: true,
+          textFallback: () => `*تقرير المبيعات والتحصيلات السنوية — ${DB.meta.companyAr}*`,
+          columns: equalCols([{ label: 'الشهر / البيان', w: 18, align: 'right' }, ...years.map(y=>({ label: String(y), w: 11.7, dir: 'ltr' }))]),
+          rows,
+          summary: [
+            { label: 'إجمالي المبيعات (كل السنوات)', value: fmt(DB.sales.reduce((a,s)=>a+(+s.total||0),0),0), color: '#0f172a' },
+            { label: 'إجمالي التحصيلات (كل السنوات)', value: fmt(DB.collections.reduce((a,c)=>a+(+c.amount||0),0),0), color: '#059669' },
+          ]
+        };
+      }
+      if (STATE.reportTab === 'products') {
+        const mat = Array.from({length:12}, ()=>{ const o={}; DB.products.forEach(p=>o[p.key]=0); return o; });
+        DB.sales.forEach(s => { if(!s.date.startsWith(yr+'-')) return; const m=+s.date.slice(5,7)-1; if(m>=0&&m<12) DB.products.forEach(p=>mat[m][p.key]+=+s.items[p.key]||0); });
+        const rows = MONTHS_AR.map((mn,m) => [mn, ...DB.products.map(p=>fmtInt(mat[m][p.key])), fmtInt(DB.products.reduce((a,p)=>a+mat[m][p.key],0))]);
+        rows.push(['الإجمالي', ...DB.products.map(p=>fmtInt(mat.reduce((a,r)=>a+r[p.key],0))), fmtInt(mat.reduce((a,r)=>a+DB.products.reduce((x,p)=>x+r[p.key],0),0))]);
+        return {
+          fileName: `Bonita-Products-Report-${yr}.pdf`, phone: '', landscape: true,
+          title: `تقرير مبيعات الأصناف الشهري بالكمية (${yr})`, docNoLabel: 'السنة', docNo: String(yr),
+          subtitle: `عدد الأصناف: ${DB.products.length}`, date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+          textFallback: () => `*تقرير مبيعات الأصناف (${yr}) — ${DB.meta.companyAr}*`,
+          columns: equalCols([{ label: 'الشهر', w: 12, align: 'right' }, ...DB.products.map(p=>({ label: p.name, w: 9, dir: 'ltr' })), { label: 'الإجمالي', w: 10, dir: 'ltr' }]),
+          rows,
+          summary: [{ label: `إجمالي الوحدات المباعة (${yr})`, value: fmtInt(mat.reduce((a,r)=>a+DB.products.reduce((x,p)=>x+r[p.key],0),0)), color: '#0f766e' }]
+        };
+      }
+      if (STATE.reportTab === 'centers' && STATE.reportCity) {
+        const rep = getCenterComprehensiveReport(STATE.reportCity, yr);
+        const activeRows = rep.rows.filter(r => r.yrSales > 0 || r.yrCols > 0 || Math.abs(r.balance) > 0.01);
+        const shown = activeRows.length ? activeRows : rep.rows;
+        const rows = shown.map(r => [r.name, r.isWarehouse?'مخزن':'صيدلية', fmt(r.yrSales,0), fmt(r.yrCols,0), fmt(r.allSales,0), fmt(r.allCols,0), fmt(r.balance,0)]);
+        rows.push(['الإجمالي', `${shown.length} عميل`, fmt(rep.totals.yrSales,0), fmt(rep.totals.yrCols,0), fmt(rep.totals.allSales,0), fmt(rep.totals.allCols,0), fmt(rep.totals.balance,0)]);
+        const colPct = rep.totals.yrSales > 0 ? ((rep.totals.yrCols/rep.totals.yrSales)*100).toFixed(1) : '0.0';
+        return {
+          fileName: `Bonita-Center-${STATE.reportCity}-${yr}.pdf`, phone: '', landscape: true,
+          title: `تقرير شامل لمركز: ${STATE.reportCity}${rep.gov?' ('+rep.gov+')':''} — ${yr}`,
+          docNoLabel: 'عدد العملاء', docNo: String(shown.length),
+          subtitle: `مبيعات ${yr}: ${fmt(rep.totals.yrSales,0)} | تحصيلات ${yr}: ${fmt(rep.totals.yrCols,0)} | نسبة التحصيل: ${colPct}%`,
+          date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+          textFallback: () => `*تقرير مركز ${STATE.reportCity} (${yr}) — ${DB.meta.companyAr}*\nمبيعات ${yr}: ${fmt(rep.totals.yrSales,0)}\nتحصيلات ${yr}: ${fmt(rep.totals.yrCols,0)}\nالمديونية الحالية: *${fmt(rep.totals.balance,0)} ج.م*\nعدد الصيدليات والمخازن: ${shown.length}`,
+          columns: equalCols([
+            { label: 'الصيدلية / المخزن', w: 26, align: 'right' },
+            { label: 'النوع', w: 9 },
+            { label: `مبيعات ${yr}`, w: 13, dir: 'ltr' },
+            { label: `تحصيلات ${yr}`, w: 13, dir: 'ltr' },
+            { label: 'مبيعات تراكمية', w: 13, dir: 'ltr' },
+            { label: 'تحصيلات تراكمية', w: 13, dir: 'ltr' },
+            { label: 'المديونية', w: 13, dir: 'ltr' },
+          ]),
+          rows,
+          summary: [
+            { label: `مبيعات ${yr}`, value: fmt(rep.totals.yrSales,0), color: '#0f172a' },
+            { label: `تحصيلات ${yr}`, value: fmt(rep.totals.yrCols,0), color: '#059669' },
+            { label: 'نسبة التحصيل', value: `${colPct}%`, color: '#0f766e' },
+            { label: 'المديونية الحالية', value: fmt(rep.totals.balance,0), color: rep.totals.balance>0?'#dc2626':'#059669' },
+          ]
+        };
+      }
+      // customers | centers | regions
+      const isCenter = STATE.reportTab === 'centers';
+      const isReg = STATE.reportTab === 'regions';
+      const isCol = STATE.reportMetric === 'collections' && (isCenter || isReg);
+      const srcArr = isCol ? DB.collections : DB.sales;
+      const valF = isCol ? 'amount' : 'total';
+      const govFilter = isCenter ? (STATE.reportCityGov || '') : '';
+      const byKey = {};
+      for (const s of srcArr) {
+        if (!s.date || !s.date.startsWith(yr+'-')) continue;
+        if (govFilter && (s.governorate||'') !== govFilter) continue;
+        const key = isCenter ? (s.city||'غير محدد') : (isReg ? (s.governorate||'غير محدد') : (s.customer||'غير محدد'));
+        const m = parseInt(s.date.slice(5,7),10)-1;
+        if (!byKey[key]) byKey[key] = Array(12).fill(0);
+        if (m>=0 && m<12) byKey[key][m] += Number(s[valF])||0;
+      }
+      const list = Object.entries(byKey).map(([k, arr])=>({ k, arr, tot: arr.reduce((a,b)=>a+b,0) })).sort((a,b)=>b.tot-a.tot);
+      const mSums = Array(12).fill(0); list.forEach(r=>r.arr.forEach((v,i)=>mSums[i]+=v));
+      const grand = mSums.reduce((a,b)=>a+b,0);
+      const rows = list.map(r => [r.k, ...(isCenter?[DB.cityMap[r.k]||'—']:[]), ...r.arr.map(v=>v?fmt(v,0):'—'), fmt(r.tot,0)]);
+      rows.push(['الإجمالي', ...(isCenter?['']:[]), ...mSums.map(v=>fmt(v,0)), fmt(grand,0)]);
+      const title = isCenter
+        ? `تقرير ${isCol?'تحصيلات':'مبيعات'} المراكز والمناطق (${yr})${govFilter?' — '+govFilter:''}`
+        : (isReg ? `تقرير ${isCol?'تحصيلات':'مبيعات'} المحافظات (${yr})` : `تقرير مبيعات العملاء الشهري (${yr})`);
+      return {
+        fileName: `Bonita-Report-${STATE.reportTab}-${yr}.pdf`, phone: '', landscape: true,
+        title, docNoLabel: 'السنة', docNo: String(yr),
+        subtitle: `العدد: ${list.length} | الإجمالي: ${fmt(grand,0)} ج.م`,
+        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+        textFallback: () => `*${title}*\nالإجمالي: *${fmt(grand,0)} ج.م*`,
+        columns: equalCols([
+          { label: isCenter?'المركز/المنطقة':(isReg?'المحافظة':'العميل'), w: isCenter?14:17, align: 'right' },
+          ...(isCenter?[{ label: 'المحافظة', w: 9 }]:[]),
+          ...MONTHS_EN.map(m => ({ label: m, w: 6, dir: 'ltr' })),
+          { label: 'الإجمالي', w: 8, dir: 'ltr' },
+        ]),
+        rows,
+        summary: [
+          { label: 'عدد السجلات', value: String(list.length), color: '#334155' },
+          { label: `الإجمالي (${yr})`, value: fmt(grand,0) + ' ج.م', color: '#0f766e' },
+        ]
+      };
+    }
+
+    // -- Profits (monthly / prices / costs) --
+    if (page === 'profits') {
+      if (STATE.profitTab === 'monthly') {
+        const mat = computeYearProfits(yr);
+        const colT = {}; DB.products.forEach(p=>colT[p.key]=0);
+        let grand = 0;
+        const rows = MONTHS_AR.map((mn, i) => {
+          let rs = 0;
+          const cells = DB.products.map(p => { const v = mat[i][p.key]; rs+=v; colT[p.key]+=v; return fmt(v,0); });
+          grand += rs;
+          return [mn, ...cells, fmt(rs,0)];
+        });
+        rows.push(['الإجمالي', ...DB.products.map(p=>fmt(colT[p.key],0)), fmt(grand,0)]);
+        return {
+          fileName: `Bonita-Profits-${yr}.pdf`, phone: '', landscape: true,
+          title: `تقرير الأرباح الشهرية (${yr})`, docNoLabel: 'معامل الصافي', docNo: String(DB.meta.profitFactor),
+          subtitle: `إجمالي أرباح ${yr}: ${fmt(grand,0)} ج.م`, date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+          textFallback: () => `*أرباح بونيتا فارم (${yr})*\nالإجمالي: *${fmt(grand,0)} ج.م*`,
+          columns: equalCols([{ label: 'الشهر', w: 12, align: 'right' }, ...DB.products.map(p=>({ label: p.name, w: 9, dir: 'ltr' })), { label: 'الإجمالي', w: 10, dir: 'ltr' }]),
+          rows,
+          summary: [{ label: `إجمالي أرباح ${yr} (ج.م)`, value: fmt(grand,0), color: '#0f766e' }]
+        };
+      }
+      const isP = STATE.profitTab === 'prices';
+      const arr = [...(isP ? DB.priceHistory : DB.costHistory)].sort((a,b)=>b.date.localeCompare(a.date));
+      const rows = arr.map(r => [r.date, ...DB.products.map(p => { const v = isP ? r.prices[p.key] : r.costs[p.key]; return v ? fmt(v, isP?2:2) : '—'; })]);
+      return {
+        fileName: `Bonita-${isP?'Prices':'Costs'}-${todayStr()}.pdf`, phone: '', landscape: true,
+        title: isP ? 'سجل تغيّر أسعار الجمهور' : 'سجل تغيّر تكلفة التصنيع للوحدة', docNoLabel: 'التاريخ', docNo: todayStr(),
+        subtitle: `عدد التحديثات: ${arr.length}`, date: todayStr(), hideSignatures: true,
+        textFallback: () => `*${isP?'قائمة أسعار':'قائمة تكلفة'} ${DB.meta.companyAr}*\n` + DB.products.map(p=>`• ${p.name}: ${fmt(isP?getLatestPrice(p.key,''):getLatestCost(p.key,''))}`).join('\n'),
+        columns: equalCols([{ label: 'تاريخ السريان', w: 14, dir: 'ltr' }, ...DB.products.map(p=>({ label: p.name, w: 9.5, dir: 'ltr' }))]),
+        rows,
+        summary: [{ label: 'عدد التحديثات', value: String(arr.length), color: '#0f766e' }]
+      };
+    }
+
+    // -- Expenses & Rep Custody --
+    if (page === 'expenses') {
+      if (STATE.expTab === 'handovers') {
+        const list = [...DB.handovers].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+        const tot = list.reduce((a,h)=>a+(+h.amount||0),0);
+        const rows = list.map(h => [h.date, h.rep, h.governorate||'—', fmt(h.amount)]);
+        rows.push(['الإجمالي', '', '', fmt(tot)]);
+        return {
+          fileName: `Bonita-Handovers-${todayStr()}.pdf`, phone: '',
+          title: 'سجل تسليم تحصيلات المناديب', docNoLabel: 'العدد', docNo: String(list.length),
+          date: todayStr(), hasTotalRow: true, accentLastCol: true,
+          textFallback: () => `*تسليم تحصيلات المناديب — ${DB.meta.companyAr}*\nالإجمالي: ${fmt(tot)} ج.م`,
+          columns: equalCols([{ label: 'التاريخ', w: 22, dir: 'ltr' }, { label: 'المندوب', w: 28 }, { label: 'المحافظة', w: 24 }, { label: 'المبلغ المسلّم', w: 26, dir: 'ltr' }]),
+          rows,
+          summary: [{ label: 'إجمالي التسليمات (ج.م)', value: fmt(tot), color: '#059669' }]
+        };
+      }
+      const q = (STATE.expFilter.q||'').toLowerCase();
+      const list = DB.expenses.filter(e => (!STATE.expFilter.rep || e.rep===STATE.expFilter.rep) && (!q || e.description.toLowerCase().includes(q) || (e.rep||'').toLowerCase().includes(q))).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+      const tot = list.reduce((a,e)=>a+(+e.amount||0),0);
+      const repSum = DB.reps.map(r => {
+        const c = DB.collections.filter(x=>x.rep===r.name).reduce((a,x)=>a+(+x.amount||0),0);
+        const e = DB.expenses.filter(x=>x.rep===r.name).reduce((a,x)=>a+(+x.amount||0),0);
+        const h = DB.handovers.filter(x=>x.rep===r.name).reduce((a,x)=>a+(+x.amount||0),0);
+        return { label: `عهدة ${r.name}`, value: fmt(c-e-h,0), color: (c-e-h)>0?'#d97706':'#059669' };
+      });
+      const rows = list.map(e => [e.date, e.description, e.rep||'الشركة', fmt(e.amount)]);
+      rows.push(['الإجمالي', `${list.length} بند`, '', fmt(tot)]);
+      return {
+        fileName: `Bonita-Expenses-${todayStr()}.pdf`, phone: '',
+        title: `تقرير المصروفات وعهدة المناديب${STATE.expFilter.rep?' — '+STATE.expFilter.rep:''}`, docNoLabel: 'التاريخ', docNo: todayStr(),
+        subtitle: `عدد المصروفات: ${list.length} | الإجمالي: ${fmt(tot)} ج.م`, date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+        textFallback: () => `*المصروفات وعهدة المناديب — ${DB.meta.companyAr}*\nإجمالي المصروفات: ${fmt(tot)} ج.م`,
+        columns: equalCols([{ label: 'التاريخ', w: 18, dir: 'ltr' }, { label: 'البيان', w: 42, align: 'right' }, { label: 'المندوب', w: 20 }, { label: 'المبلغ', w: 20, dir: 'ltr' }]),
+        rows,
+        summary: [{ label: 'إجمالي المصروفات', value: fmt(tot,0), color: '#dc2626' }, ...repSum.slice(0,3)]
+      };
+    }
+
+    // -- Sales Log (filtered) --
+    if (page === 'sales') {
+      const list = getFilteredSales();
+      const tot = list.reduce((a,s)=>a+(+s.total||0),0);
+      const rows = list.map(s => [
+        s.date, s.customer, s.city||s.governorate||'—', s.warehouse||'—',
+        fmtPct(s.discount), DB.products.map(p=>(s.items[p.key]||0)?`${p.name}:${s.items[p.key]}`:'').filter(Boolean).join('، ') || '—',
+        fmt(s.total)
+      ]);
+      return {
+        fileName: `Bonita-Sales-${yr}.pdf`, phone: '', landscape: true,
+        title: `سجل المبيعات والفواتير (${STATE.salesFilter.year==='all'?'كل السنوات':yr})`, docNoLabel: 'عدد الفواتير', docNo: String(list.length),
+        subtitle: `الإجمالي: ${fmt(tot)} ج.م`, date: todayStr(), accentLastCol: true, hideSignatures: true,
+        textFallback: () => `*سجل المبيعات — ${DB.meta.companyAr}*\nالعدد: ${list.length} فاتورة\nالإجمالي: *${fmt(tot)} ج.م*`,
+        columns: equalCols([
+          { label: 'التاريخ', w: 11, dir: 'ltr' }, { label: 'العميل', w: 17, align: 'right' },
+          { label: 'المنطقة', w: 12 }, { label: 'المخزن', w: 9 },
+          { label: 'الخصم', w: 7, dir: 'ltr' }, { label: 'الأصناف', w: 32, align: 'right' },
+          { label: 'الإجمالي', w: 12, dir: 'ltr' },
+        ]),
+        rows,
+        summary: [{ label: 'عدد الفواتير', value: String(list.length), color: '#334155' }, { label: 'إجمالي المبيعات (ج.م)', value: fmt(tot), color: '#0f766e' }]
+      };
+    }
+
+    // -- Collections Log (filtered) --
+    if (page === 'collections') {
+      const list = getFilteredCols();
+      const tot = list.reduce((a,c)=>a+(+c.amount||0),0);
+      const rows = list.map(c => [c.date, c.customer, c.city||c.governorate||'—', c.rep||'—', fmt(c.amount)]);
+      return {
+        fileName: `Bonita-Collections-${yr}.pdf`, phone: '',
+        title: `سجل التحصيلات (${STATE.colFilter.year==='all'?'كل السنوات':yr})`, docNoLabel: 'العدد', docNo: String(list.length),
+        subtitle: `الإجمالي: ${fmt(tot)} ج.م`, date: todayStr(), accentLastCol: true, hideSignatures: true,
+        textFallback: () => `*سجل التحصيلات — ${DB.meta.companyAr}*\nالعدد: ${list.length}\nالإجمالي: *${fmt(tot)} ج.م*`,
+        columns: equalCols([
+          { label: 'التاريخ', w: 18, dir: 'ltr' }, { label: 'العميل', w: 30, align: 'right' },
+          { label: 'المنطقة', w: 18 }, { label: 'المندوب', w: 14 }, { label: 'المبلغ', w: 20, dir: 'ltr' }
+        ]),
+        rows,
+        summary: [{ label: 'عدد الحركات', value: String(list.length), color: '#334155' }, { label: 'إجمالي التحصيلات (ج.م)', value: fmt(tot), color: '#059669' }]
+      };
+    }
+
+    // -- Search (All Customer Balances) --
+    if (page === 'search') {
+      if (STATE.searchCustomer) return buildDocModel('statement', STATE.searchCustomer);
+      const list = getAllCustomerNames().map(n => ({ n, ...getCustomerBalance(n) })).sort((a,b)=>b.balance-a.balance);
+      const totS = list.reduce((a,x)=>a+x.sales,0), totC = list.reduce((a,x)=>a+x.cols,0);
+      const rows = list.map(x => [x.n, fmt(x.sales,0), fmt(x.cols,0), fmt(x.balance,0)]);
+      rows.push(['الإجمالي', fmt(totS,0), fmt(totC,0), fmt(totS-totC,0)]);
+      return {
+        fileName: `Bonita-Balances-${todayStr()}.pdf`, phone: '',
+        title: `تقرير أرصدة ومديونيات جميع العملاء (${list.length})`, docNoLabel: 'التاريخ', docNo: todayStr(),
+        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+        textFallback: () => `*أرصدة العملاء — ${DB.meta.companyAr}*\nإجمالي المديونية: ${fmt(totS-totC,0)} ج.م`,
+        columns: equalCols([{ label: 'العميل / المخزن', w: 40, align: 'right' }, { label: 'المبيعات', w: 20, dir: 'ltr' }, { label: 'التحصيلات', w: 20, dir: 'ltr' }, { label: 'المديونية', w: 20, dir: 'ltr' }]),
+        rows,
+        summary: [{ label: 'المبيعات', value: fmt(totS,0) }, { label: 'التحصيلات', value: fmt(totC,0), color: '#059669' }, { label: 'المديونية', value: fmt(totS-totC,0), color: '#dc2626' }]
+      };
+    }
+
+    // -- Manufacturing BOM --
+    if (page === 'manufacturing') {
+      const rec = DB.recipes.find(r => r.productKey === STATE.selectedRecipe) || DB.recipes[0];
+      const matTotal = rec.materials.reduce((a,m)=>a+(+m.qty||0)*(+m.price||0),0);
+      const matUnit = rec.batchQty > 0 ? matTotal / rec.batchQty : 0;
+      const pkg = (+rec.bottleCost||0)+(+rec.capCost||0)+(+rec.stickerCost||0);
+      const unitCost = matUnit + pkg;
+      const rows = rec.materials.map(m => [m.material, fmt(m.qty,1), fmt(m.price,1), fmt((+m.qty||0)*(+m.price||0),0)]);
+      rows.push(['إجمالي الخامات', '', '', fmt(matTotal,0)]);
+      rows.push(['التعبئة (زجاجة+غطاء+استيكر) للوحدة', '', '', fmt(pkg,2)]);
+      return {
+        fileName: `Bonita-BOM-${rec.productKey}.pdf`, phone: '',
+        title: `تركيبة وتكلفة تصنيع: ${rec.name}`, docNoLabel: 'كمية الإنتاج', docNo: fmtInt(rec.batchQty),
+        subtitle: `خامات/وحدة: ${fmt(matUnit,2)} | تعبئة: ${fmt(pkg,2)}`, date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+        textFallback: () => `*تكلفة تصنيع ${rec.name}*\nالإنتاج: ${fmtInt(rec.batchQty)}\nتكلفة الوحدة: *${fmt(unitCost,2)} ج.م*`,
+        columns: equalCols([{ label: 'المادة الخام', w: 46, align: 'right' }, { label: 'الكمية', w: 16, dir: 'ltr' }, { label: 'السعر', w: 18, dir: 'ltr' }, { label: 'الإجمالي', w: 20, dir: 'ltr' }]),
+        rows,
+        summary: [
+          { label: 'إجمالي الخامات', value: fmt(matTotal,0) },
+          { label: 'التعبئة للوحدة', value: fmt(pkg,2) },
+          { label: 'تكلفة الوحدة الإجمالية', value: fmt(unitCost,2) + ' ج.م', color: '#0f766e' }
+        ]
+      };
+    }
+
+    // -- Tax Invoice Customers DB --
+    if (page === 'taxinvoice') {
+      const rows = DB.customers.map(c => [c.name, c.governorate||'—', c.city||'—', fmtPct(c.discount), fmtPct(c.cashDiscount), c.isWarehouse?'مخزن':'صيدلية']);
+      return {
+        fileName: `Bonita-Customers-${todayStr()}.pdf`, phone: '',
+        title: `دليل العملاء والصيدليات (${DB.customers.length})`, docNoLabel: 'التاريخ', docNo: todayStr(),
+        date: todayStr(), hideSignatures: true,
+        textFallback: () => `*دليل عملاء ${DB.meta.companyAr}* (${DB.customers.length} عميل)`,
+        columns: equalCols([{ label: 'الاسم', w: 30, align: 'right' }, { label: 'المحافظة', w: 16 }, { label: 'المركز', w: 18 }, { label: 'الخصم', w: 12, dir: 'ltr' }, { label: 'نقدي', w: 12, dir: 'ltr' }, { label: 'النوع', w: 12 }]),
+        rows,
+        summary: [{ label: 'إجمالي العملاء', value: String(DB.customers.length), color: '#0f766e' }]
+      };
+    }
+
+    // -- Admin (reps / products / regions / warehouses) --
+    if (page === 'admin') {
+      if (STATE.adminTab === 'reps') {
+        const rows = DB.reps.map(r => {
+          const c = DB.collections.filter(x=>x.rep===r.name).reduce((a,x)=>a+(+x.amount||0),0);
+          const e = DB.expenses.filter(x=>x.rep===r.name).reduce((a,x)=>a+(+x.amount||0),0);
+          const h = DB.handovers.filter(x=>x.rep===r.name).reduce((a,x)=>a+(+x.amount||0),0);
+          return [r.name, r.governorate||'—', r.phone||'—', fmt(c,0), fmt(e,0), fmt(c-e-h,0)];
+        });
+        return {
+          fileName: `Bonita-Reps-${todayStr()}.pdf`, phone: '',
+          title: `تقرير المناديب والعهد (${DB.reps.length})`, docNoLabel: 'التاريخ', docNo: todayStr(), date: todayStr(), hideSignatures: true, accentLastCol: true,
+          textFallback: () => `*قائمة المناديب — ${DB.meta.companyAr}* (${DB.reps.length})`,
+          columns: equalCols([{ label: 'المندوب', w: 22, align: 'right' }, { label: 'الخط', w: 16 }, { label: 'الموبايل', w: 16, dir: 'ltr' }, { label: 'التحصيلات', w: 16, dir: 'ltr' }, { label: 'المصروفات', w: 15, dir: 'ltr' }, { label: 'العهدة', w: 15, dir: 'ltr' }]),
+          rows, summary: [{ label: 'عدد المناديب', value: String(DB.reps.length), color: '#0f766e' }]
+        };
+      }
+      if (STATE.adminTab === 'products') {
+        const { main } = computeStock();
+        const rows = DB.products.map(p => [p.name, fmt(getLatestPrice(p.key,'')), fmt(getLatestCost(p.key,'')), fmtInt(main[p.key]||0)]);
+        return {
+          fileName: `Bonita-Products-${todayStr()}.pdf`, phone: '',
+          title: `قائمة الأصناف والأسعار والتكلفة (${DB.products.length})`, docNoLabel: 'التاريخ', docNo: todayStr(), date: todayStr(), hideSignatures: true,
+          textFallback: () => `*قائمة أصناف ${DB.meta.companyAr}*\n` + DB.products.map(p=>`• ${p.name}: ${fmt(getLatestPrice(p.key,''))} ج.م`).join('\n'),
+          columns: equalCols([{ label: 'الصنف', w: 40, align: 'right' }, { label: 'السعر', w: 20, dir: 'ltr' }, { label: 'التكلفة', w: 20, dir: 'ltr' }, { label: 'رصيد الرئيسي', w: 20, dir: 'ltr' }]),
+          rows, summary: [{ label: 'عدد الأصناف', value: String(DB.products.length), color: '#0f766e' }]
+        };
+      }
+      const rows = DB.cities.map(c => [c, DB.cityMap[c]||'—']);
+      return {
+        fileName: `Bonita-Regions-${todayStr()}.pdf`, phone: '',
+        title: `دليل المراكز والمحافظات (${DB.cities.length} مركز / ${DB.governorates.length} محافظة)`, docNoLabel: 'التاريخ', docNo: todayStr(), date: todayStr(), hideSignatures: true,
+        textFallback: () => `*المراكز والمحافظات — ${DB.meta.companyAr}*`,
+        columns: equalCols([{ label: 'المركز / المنطقة', w: 55, align: 'right' }, { label: 'المحافظة', w: 45 }]),
+        rows, summary: [{ label: 'المحافظات', value: String(DB.governorates.length) }, { label: 'المراكز والمناطق', value: String(DB.cities.length), color: '#0f766e' }]
+      };
+    }
+
+    // -- Fallback: Sync / Backup System Snapshot --
+    const totS = DB.sales.reduce((a,s)=>a+(+s.total||0),0);
+    const totC = DB.collections.reduce((a,c)=>a+(+c.amount||0),0);
+    const totE = DB.expenses.reduce((a,e)=>a+(+e.amount||0),0);
+    return {
+      fileName: `Bonita-System-Summary-${todayStr()}.pdf`, phone: '',
+      title: 'ملخص حالة النظام وقاعدة البيانات', docNoLabel: 'التاريخ', docNo: todayStr(), date: todayStr(), hideSignatures: true,
+      textFallback: () => `*ملخص ${DB.meta.companyAr}*\nالفواتير: ${DB.sales.length}\nالتحصيلات: ${DB.collections.length}\nالمديونية: ${fmt(totS-totC,0)}`,
+      columns: equalCols([{ label: 'القسم', w: 50, align: 'right' }, { label: 'العدد / القيمة', w: 50, dir: 'ltr' }]),
+      rows: [
+        ['عدد فواتير المبيعات', String(DB.sales.length)],
+        ['إجمالي المبيعات', fmt(totS)],
+        ['عدد التحصيلات', String(DB.collections.length)],
+        ['إجمالي التحصيلات', fmt(totC)],
+        ['صافي المديونية بالسوق', fmt(totS - totC)],
+        ['إجمالي المصروفات', fmt(totE)],
+        ['عدد العملاء / المخازن', String(DB.customers.length)],
+        ['عدد الأصناف', String(DB.products.length)],
+        ['عدد المناديب', String(DB.reps.length)],
+        ['عدد المراكز / المحافظات', `${DB.cities.length} / ${DB.governorates.length}`],
+      ],
+      summary: [{ label: 'المبيعات', value: fmt(totS,0) }, { label: 'التحصيلات', value: fmt(totC,0), color: '#059669' }, { label: 'المديونية', value: fmt(totS-totC,0), color: '#0f766e' }]
+    };
+  }
+
+  let _ACTIVE_WA_DOC = null;
+  function openWaPdfModal(kind, ref = '') {
+    const doc = buildDocModel(kind, ref);
+    if (!doc) { toast('لا توجد بيانات للتصدير'); return; }
+    _ACTIVE_WA_DOC = doc;
+    const canShareFiles = (typeof navigator !== 'undefined' && navigator.canShare && (() => {
+      try { return navigator.canShare({ files: [new File(['x'], 't.pdf', { type: 'application/pdf' })] }); }
+      catch (e) { return false; }
+    })());
+    const previewHint = canShareFiles
+      ? 'على الموبايل: هيفتح قائمة المشاركة مباشرة ← اختار <strong>WhatsApp</strong> ← هيتبعت ملف <strong>PDF</strong> جاهز للطباعة!'
+      : 'على الكمبيوتر: هينزّل ملف <strong>PDF</strong> جاهز للطباعة ويفتحلك واتساب مباشرة تسحبه وترسله في ثانية!';
+    const orientTxt = doc.landscape ? 'A4 عرضي (Landscape)' : 'A4 طولي (Portrait)';
+    openModal('إرسال PDF عبر واتساب', `
+      <div class="grid" style="gap:12px;">
+        <div style="padding:12px;border-radius:10px;background:rgba(22,163,74,0.1);font-size:13px;">
+          <div class="fw-700" style="margin-bottom:4px;">📄 ${esc(doc.title)}${doc.customer ? ' — ' + esc(doc.customer) : ''}</div>
+          <div class="fs-12 muted">${orientTxt} • ${previewHint}</div>
+        </div>
+        <div class="field">
+          <label>رقم واتساب المستلم (اختياري — لو فاضي تختار جهة الاتصال من واتساب)</label>
+          <input id="wa_pdf_phone" class="ltr" value="${esc(doc.phone||'')}" placeholder="010xxxxxxxx" />
+        </div>
+        <div class="grid grid-2" style="gap:8px;">
+          <button class="btn btn-wa" style="padding:12px;" onclick="shareActiveDocPDF()">📤 إرسال PDF على واتساب</button>
+          <button class="btn btn-primary" style="padding:12px;" onclick="downloadActiveDocPDF()">⬇️ تحميل ملف PDF</button>
+          <button class="btn" onclick="downloadActiveDocPNG()">🖼️ تحميل صورة الصفحة 1</button>
+          <button class="btn" onclick="sendActiveDocAsText()">💬 إرسال كنص سريع</button>
+        </div>
+        <div class="fs-12 muted" style="text-align:center;">
+          يدعم الصفحات المتعددة تلقائياً + عربي RTL + بدون نت — جاهز للطباعة فوراً عند المستلم.
+        </div>
+      </div>
+    `, `<button class="btn" onclick="closeModal()">إغلاق</button>`, true);
+  }
+
+  async function shareActiveDocPDF() {
+    if (!_ACTIVE_WA_DOC) return;
+    const doc = _ACTIVE_WA_DOC;
+    const phone = document.getElementById('wa_pdf_phone')?.value.trim() || doc.phone || '';
+    try {
+      const pdfBlob = docToPdfBlob(doc);
+      const file = new File([pdfBlob], doc.fileName, { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: doc.title,
+          text: `${doc.title}${doc.customer ? ' — ' + doc.customer : ''} (${DB.meta.companyAr})`
+        });
+        toast('تمت مشاركة ملف PDF بنجاح ✓');
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(pdfBlob);
+      a.download = doc.fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      const ph = normalizeWaPhone(phone);
+      const waMsg = encodeURIComponent(`مرفق ${doc.title}${doc.customer ? ' — ' + doc.customer : ''} (${DB.meta.companyAr})`);
+      window.open(ph ? `https://wa.me/${ph}?text=${waMsg}` : `https://wa.me/?text=${waMsg}`, '_blank', 'noopener');
+      toast('تم تحميل ملف PDF! أرفقه الآن في محادثة واتساب');
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      toast('تم تحميل الملف بدلاً من ذلك');
+      downloadActiveDocPDF();
+    }
+  }
+
+  function downloadActiveDocPDF() {
+    if (!_ACTIVE_WA_DOC) return;
+    const pdfBlob = docToPdfBlob(_ACTIVE_WA_DOC);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(pdfBlob);
+    a.download = _ACTIVE_WA_DOC.fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('تم تحميل ملف PDF بنجاح ✓');
+  }
+
+  function downloadActiveDocPNG() {
+    if (!_ACTIVE_WA_DOC) return;
+    const canvas = renderDocCanvases(_ACTIVE_WA_DOC).canvases[0];
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = _ACTIVE_WA_DOC.fileName.replace(/\.pdf$/i, '.png');
+    a.click();
+    toast('تم تحميل صورة الصفحة ✓');
+  }
+
+  function sendActiveDocAsText() {
+    if (!_ACTIVE_WA_DOC) return;
+    const phone = document.getElementById('wa_pdf_phone')?.value.trim() || _ACTIVE_WA_DOC.phone || '';
+    openWhatsAppText(_ACTIVE_WA_DOC.textFallback(), phone);
   }
 
   // ---------- Theme toggle (Standalone PWA) ----------
@@ -2888,11 +4897,15 @@ create policy "bp_authenticated_all" on bp_records
     } else if (collection === 'settings' && record_id === 'meta' && !deleted && data) {
       DB.meta = { ...DB.meta, ...data };
     } else if (collection === 'settings' && record_id === 'lists' && !deleted && data) {
-      if (data.reps) DB.reps = data.reps;
-      if (data.governorates) DB.governorates = data.governorates;
-      if (data.cities) DB.cities = data.cities;
-      if (data.warehouses) DB.warehouses = data.warehouses;
-      if (data.taxProducts) DB.taxProducts = data.taxProducts;
+      if (Array.isArray(data.products) && data.products.length) DB.products = data.products;
+      if (Array.isArray(data.reps)) DB.reps = data.reps;
+      if (Array.isArray(data.governorates)) DB.governorates = data.governorates;
+      if (Array.isArray(data.cities)) DB.cities = data.cities;
+      if (data.cityMap && typeof data.cityMap === 'object') DB.cityMap = data.cityMap;
+      if (Array.isArray(data.warehouses)) DB.warehouses = data.warehouses;
+      if (Array.isArray(data.taxProducts)) DB.taxProducts = data.taxProducts;
+      ensureMasterData();
+      STATE.taxInv.rows = [];
     }
   }
 
@@ -3008,7 +5021,7 @@ create policy "bp_authenticated_all" on bp_records
     pushArr('stock_samples', DB.stockMovements.samples || []);
     (DB.recipes || []).forEach(r => all.push({ collection: 'recipes', record_id: r.productKey, data: r, deleted: false, updated_at: nowIso }));
     all.push({ collection: 'settings', record_id: 'meta', data: DB.meta, deleted: false, updated_at: nowIso });
-    all.push({ collection: 'settings', record_id: 'lists', data: { reps: DB.reps, governorates: DB.governorates, cities: DB.cities, warehouses: DB.warehouses, taxProducts: DB.taxProducts }, deleted: false, updated_at: nowIso });
+    all.push({ collection: 'settings', record_id: 'lists', data: getListsPayload(), deleted: false, updated_at: nowIso });
 
     SYNC.busy = true;
     SYNC.progressPct = 0;
@@ -3208,13 +5221,14 @@ create policy "bp_authenticated_all" on bp_records
     try { if (localStorage.getItem('bp_theme') === 'dark') document.documentElement.classList.add('dark'); } catch (e) {}
     await loadDB();
     ensureRecordIds();
+    ensureMasterData();
     refreshDatalists();
     renderNav();
     navigate('dashboard');
     updateSyncPill();
     if (isCloudAuthed() && (typeof navigator==='undefined'||navigator.onLine!==false)) syncNow({ silent: true });
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js').then(reg => reg.update()).catch(() => {});
     }
   })();
   </script>

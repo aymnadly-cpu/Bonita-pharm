@@ -18,6 +18,9 @@ create index if not exists idx_bp_records_updated
 -- Enable Row Level Security (only logged-in users can read/write)
 alter table bp_records enable row level security;
 
+-- Required in newer Supabase projects (2026+): grant table privileges to authenticated role
+grant select, insert, update, delete on public.bp_records to authenticated;
+
 drop policy if exists "bp_authenticated_all" on bp_records;
 create policy "bp_authenticated_all" on bp_records
   for all to authenticated

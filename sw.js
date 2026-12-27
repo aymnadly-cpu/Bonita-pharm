@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bonita-pharm-pwa-v2';
+const CACHE_NAME = 'bonita-pharm-pwa-v6';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', event => {
@@ -15,13 +15,24 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = event.request.url;
-  // Never cache Supabase API calls
   if (url.includes('supabase.co') || url.includes('/rest/v1/') || url.includes('/auth/v1/')) return;
+  const isNav = event.request.mode === 'navigate' || url.endsWith('.html') || url.endsWith('/Bonita-pharm/');
+  if (isNav) {
+    // Network-first for app updates, fallback to cache offline
+    event.respondWith(
+      fetch(event.request).then(resp => {
+        const copy = resp.clone();
+        caches.open(CACHE_NAME).then(c => c.put(event.request, copy));
+        return resp;
+      }).catch(() => caches.match(event.request).then(c => c || caches.match('./index.html')))
+    );
+    return;
+  }
   event.respondWith(
     caches.match(event.request).then(cached => cached || fetch(event.request).then(resp => {
       const copy = resp.clone();
       caches.open(CACHE_NAME).then(c => c.put(event.request, copy));
       return resp;
-    }).catch(() => caches.match('./index.html')))
+    }))
   );
 });
