@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bonita-pharm-pwa-v6';
+const CACHE_NAME = 'bonita-pharm-pwa-v8';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', event => {
