@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="بونيتا فارم" />
   <meta name="description" content="نظام إدارة المبيعات والتحصيلات والمخازن والتكلفة والأرباح لشركة بونيتا فارم" />
-  <title>بونيتا فارم v10 | نظام المبيعات والمرتجعات وصافي الأرباح</title>
+  <title>بونيتا فارم v11 | نظام المبيعات والأرباح والصلاحيات</title>
     <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -807,6 +807,7 @@
     openingTab: 'main',
     invPrintMode: 'tax',
     retFilter: { q: '', month: '', condition: '', warehouse: '', customer: '', rep: '', allYears: false },
+    usersList: [],
     reportMetric: 'sales',
     adminTab: 'reps',
     waPhone: '',
@@ -832,13 +833,139 @@
   const COMPANY_LOGO_DATA_URL = "data:image/png;base64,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";
   const LOGO_IMG = (typeof Image !== 'undefined') ? (() => { const i = new Image(); i.src = COMPANY_LOGO_DATA_URL; return i; })() : null;
 
-  // Single-owner mode (permissions & multi-user management removed per user request)
-  function isAdminUser() { return true; }
-  function can() { return true; }
-  function ownRepOnly() { return false; }
-  function currentRepName() { return ''; }
-  function isViewAllowed() { return true; }
-  function filterByRepScope(arr) { return arr || []; }
+  // =========================================================================
+  // Dynamic Real-Time Permissions Engine (v11 — Hardened 3-Role System)
+  // =========================================================================
+  const PERM_DEFS = [
+    { key: 'sales', label: 'شاشة المبيعات / تسجيل فاتورة جديدة' },
+    { key: 'collections', label: 'شاشة التحصيلات / تسجيل تحصيل' },
+    { key: 'own_sales_only', label: 'عزل بياناته وعملاء فواتير منطقته فقط' },
+    { key: 'edit_discount', label: 'تعديل نسبة الخصم والإجمالي في الفواتير والمرتجعات' },
+    { key: 'edit_delete_invoices', label: 'تعديل أو حذف الفواتير والتحصيلات والمرتجعات' },
+    { key: 'returns_access', label: 'شاشة المرتجعات والهالك / تسجيل مرتجع' },
+    { key: 'inventory_view', label: 'شاشة المخزن (الرئيسي وكل مخازن المناديب)' },
+    { key: 'inventory_edit', label: 'إضافة وارد / تسليم مندوب / بونص وعينات' },
+    { key: 'product_movement', label: 'تبويب حركة المنتج' },
+    { key: 'rep_reports', label: 'تقارير المناديب الشهرية' },
+    { key: 'costs_profits', label: 'رؤية التكاليف والأسعار وصافي الأرباح والتصنيع' },
+    { key: 'other_reps_regions', label: 'رؤية باقي المناديب والمناطق والمصروفات والتقارير العامة' },
+    { key: 'opening_balances', label: 'أرصدة بداية المدة' },
+    { key: 'whatsapp_export', label: 'تصدير / مشاركة التقارير والفواتير PDF على واتساب' },
+  ];
+  const ADMIN_PERMS = Object.fromEntries(PERM_DEFS.map(p => [p.key, p.key !== 'own_sales_only']));
+  const DEFAULT_REP_PERMS = {
+    sales: true, collections: true, own_sales_only: true,
+    edit_discount: false, edit_delete_invoices: false,
+    returns_access: false, inventory_view: false, inventory_edit: false,
+    product_movement: false, rep_reports: false, costs_profits: false,
+    other_reps_regions: false, opening_balances: false, whatsapp_export: true
+  };
+  const DEFAULT_WAREHOUSE_PERMS = {
+    sales: false, collections: false, own_sales_only: false,
+    edit_discount: false, edit_delete_invoices: false,
+    returns_access: true, inventory_view: true, inventory_edit: true,
+    product_movement: true, rep_reports: false, costs_profits: false,
+    other_reps_regions: false, opening_balances: false, whatsapp_export: true
+  };
+  let USER_PROFILE = null; // null = local offline mode or owner before profile table exists
+  let RT_WS = null, RT_HB = null, RT_REF = 1;
+
+  function isAdminUser() {
+    if (!isCloudAuthed() || !USER_PROFILE) return true;
+    return USER_PROFILE.role === 'admin' && USER_PROFILE.is_active !== false && !USER_PROFILE.is_deleted;
+  }
+  function can(perm) {
+    if (!isCloudAuthed() || !USER_PROFILE) return true;
+    if (USER_PROFILE.is_deleted || USER_PROFILE.is_active === false) return false;
+    if (USER_PROFILE.role === 'admin') return true;
+    const p = USER_PROFILE.permissions || {};
+    return !!p[perm];
+  }
+  function ownRepOnly() {
+    return isCloudAuthed() && !!USER_PROFILE && USER_PROFILE.role !== 'admin' && !!(USER_PROFILE.permissions && USER_PROFILE.permissions.own_sales_only);
+  }
+  function isWarehouseDashboardMode() {
+    return isCloudAuthed() && !!USER_PROFILE && USER_PROFILE.role !== 'admin'
+      && !can('sales') && !can('collections') && !can('costs_profits')
+      && (can('inventory_view') || can('inventory_edit'));
+  }
+  function currentRepName() {
+    return (USER_PROFILE && USER_PROFILE.rep_name) ? String(USER_PROFILE.rep_name).trim() : '';
+  }
+  function currentRepGov() {
+    if (!USER_PROFILE) return '';
+    if (USER_PROFILE.rep_gov && String(USER_PROFILE.rep_gov).trim()) return String(USER_PROFILE.rep_gov).trim();
+    const rn = currentRepName();
+    if (!rn) return '';
+    const r = (DB.reps || []).find(x => x.name === rn);
+    if (r && r.governorate && (DB.governorates || []).includes(r.governorate)) return r.governorate;
+    return '';
+  }
+  function isViewAllowed(viewId) {
+    if (!isCloudAuthed() || !USER_PROFILE || USER_PROFILE.role === 'admin') return true;
+    if (USER_PROFILE.is_deleted || USER_PROFILE.is_active === false) return false;
+    switch (viewId) {
+      case 'dashboard': return true;
+      case 'sales': return can('sales');
+      case 'taxinvoice': return can('sales');
+      case 'collections': return can('collections');
+      case 'search': return can('sales') || can('collections');
+      case 'expenses': return can('collections') || can('other_reps_regions');
+      case 'returns': return can('returns_access');
+      case 'inventory': return can('inventory_view') || can('inventory_edit');
+      case 'product_move': return can('product_movement');
+      case 'profits': return can('costs_profits');
+      case 'manufacturing': return can('costs_profits');
+      case 'reports': return can('rep_reports') || can('other_reps_regions');
+      case 'opening': return can('opening_balances');
+      case 'admin': return false;
+      case 'users': return false;
+      case 'backup': return false;
+      case 'sync': return true;
+      default: return true;
+    }
+  }
+  function isSaleInRepScope(s) {
+    if (!ownRepOnly()) return true;
+    const rn = currentRepName();
+    if (!rn) return false;
+    const gov = currentRepGov();
+    return s.warehouse === rn || s.rep === rn || (gov && s.governorate === gov);
+  }
+  function isColInRepScope(c) {
+    if (!ownRepOnly()) return true;
+    const rn = currentRepName();
+    if (!rn) return false;
+    const gov = currentRepGov();
+    return c.rep === rn || (gov && c.governorate === gov);
+  }
+  function isRetInRepScope(r) {
+    if (!ownRepOnly()) return true;
+    const rn = currentRepName();
+    if (!rn) return false;
+    const gov = currentRepGov();
+    return r.rep === rn || (r.condition === 'good' && r.warehouse === rn) || (gov && r.governorate === gov);
+  }
+  function isCustomerInRepScope(name) {
+    if (!ownRepOnly()) return true;
+    const rn = currentRepName();
+    if (!rn) return false;
+    const gov = currentRepGov();
+    if (gov) {
+      const meta = (DB.customers || []).find(c => c.name === name);
+      if (meta && meta.governorate === gov) return true;
+    }
+    if ((DB.sales || []).some(s => s.customer === name && isSaleInRepScope(s))) return true;
+    if ((DB.collections || []).some(c => c.customer === name && isColInRepScope(c))) return true;
+    if (ensureReturns().some(r => r.customer === name && isRetInRepScope(r))) return true;
+    return false;
+  }
+  function filterByRepScope(arr, isSale = false) {
+    if (!ownRepOnly()) return arr || [];
+    if (isSale === true || isSale === 'sale') return (arr || []).filter(isSaleInRepScope);
+    if (isSale === 'ret') return (arr || []).filter(isRetInRepScope);
+    return (arr || []).filter(isColInRepScope);
+  }
 
     // ---- Multi-Window / Tabbed Workspace State ----
   let TABS = []; // [{ id, view, title }]
@@ -1369,6 +1496,7 @@
     { id: 'reports', label: 'التقارير الشهرية', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>' },
     { group: 'الفواتير والإعدادات' },
     { id: 'opening', label: 'أرصدة بداية المدة', icon: '<path d="M12 2v20M2 12h20"/><circle cx="12" cy="12" r="9"/>', perm: 'opening_balances' },
+    { id: 'users', label: 'إدارة المستخدمين والصلاحيات', icon: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>', adminOnly: true },
     { id: 'admin', label: 'المناديب والأصناف والمناطق', icon: '<path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>' },
     { id: 'taxinvoice', label: 'فاتورة ضريبية وعملاء', icon: '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>' },
     { id: 'sync', label: 'المزامنة السحابية', icon: '<path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z"/>' },
@@ -1581,21 +1709,21 @@
   function openQuickAddMenu() {
     openModal('إضافة حركة جديدة', `
       <div class="grid grid-2" style="gap:10px;">
-        <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openSaleModal()">
+        ${can('sales') ? `<button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openSaleModal()">
           <span style="font-size:22px;">🧾</span><span>فاتورة مبيعات</span>
-        </button>
-        <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openCollectionModal()">
+        </button>` : ''}
+        ${can('collections') ? `<button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openCollectionModal()">
           <span style="font-size:22px;">💵</span><span>تحصيل دفعة</span>
-        </button>
-        <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openExpenseModal()">
+        </button>` : ''}
+        ${(can('collections') || can('other_reps_regions')) ? `<button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openExpenseModal()">
           <span style="font-size:22px;">📉</span><span>مصروف جديد</span>
-        </button>
-        <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openReturnModal()">
+        </button>` : ''}
+        ${can('returns_access') ? `<button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openReturnModal()">
           <span style="font-size:22px;">↩️</span><span>مرتجع / هالك</span>
-        </button>
-        <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openStockMoveModal('manufactured')">
+        </button>` : ''}
+        ${can('inventory_edit') ? `<button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openStockMoveModal('manufactured')">
           <span style="font-size:22px;">🏭</span><span>حركة مخزون / تصنيع</span>
-        </button>
+        </button>` : ''}
         <button class="btn" style="padding:18px;flex-direction:column;" onclick="closeModal();openHandoverModal()">
           <span style="font-size:22px;">🤝</span><span>تسليم تحصيلات مندوب</span>
         </button>
@@ -1641,6 +1769,7 @@
       case 'sync': el.innerHTML = viewCloudSync(); break;
       case 'product_move': el.innerHTML = viewProductMovement(); break;
       case 'opening': el.innerHTML = viewOpeningBalances(); break;
+      case 'users': el.innerHTML = viewUsersPermissions(); break;
       case 'backup': el.innerHTML = viewBackup(); break;
       default: el.innerHTML = viewDashboard();
     }
@@ -1720,6 +1849,114 @@
   // =========================================================================
   function viewDashboard() {
     const yr = String(STATE.year);
+    // Mode A: Warehouse Keeper Dashboard -> stock balances & low-stock alerts ONLY (ZERO financial data!)
+    if (isWarehouseDashboardMode()) {
+      const { main, byWh } = computeStock();
+      const subWhs = Object.keys(byWh).filter(w => w !== 'الرئيسي');
+      const lowList = DB.products.map(p => ({ p, qty: main[p.key] || 0 })).filter(x => x.qty <= 20).sort((a,b) => a.qty - b.qty);
+      const totalMainUnits = DB.products.reduce((a,p) => a + (main[p.key] || 0), 0);
+      const totalSubUnits = subWhs.reduce((a,w) => a + DB.products.reduce((x,p) => x + (byWh[w][p.key] || 0), 0), 0);
+      return `
+        <div class="grid grid-3">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>إجمالي عبوات المخزن الرئيسي</span><span class="kpi-icon">📦</span></div>
+            <div class="kpi-value tabular">${fmtInt(totalMainUnits)}</div>
+            <div class="kpi-foot">${DB.products.length} صنف نشط</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>إجمالي مخازن المناديب والفروع</span><span class="kpi-icon">🚚</span></div>
+            <div class="kpi-value tabular text-primary">${fmtInt(totalSubUnits)}</div>
+            <div class="kpi-foot">${subWhs.length} مخزن فرعي / مندوب</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>أصناف منخفضة / نواقص (≤ 20)</span><span class="kpi-icon">⚠️</span></div>
+            <div class="kpi-value tabular ${lowList.length?'text-err':'text-ok'}">${lowList.length}</div>
+            <div class="kpi-foot">${lowList.length ? lowList.map(x=>esc(x.p.name)).slice(0,4).join('، ') : 'لا توجد نواقص حالياً'}</div>
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">جرد المخزن الرئيسي وكل مخازن المناديب (كميات فقط)</h2>
+            <div class="row-flex">
+              ${can('inventory_edit') ? `<button class="btn btn-primary btn-sm" onclick="openStockMoveModal('repDeliveries')">+ تسليم لمندوب</button><button class="btn btn-sm" onclick="openStockMoveModal('samples')">+ بونص / عينات</button>` : ''}
+              ${can('returns_access') ? `<button class="btn btn-sm" onclick="openReturnModal()">↩️ مرتجع / هالك</button>` : ''}
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>الصنف</th><th>الرئيسي</th>${subWhs.map(w=>`<th>${esc(w)}</th>`).join('')}<th>الحالة</th></tr></thead>
+              <tbody>
+                ${DB.products.map(p => {
+                  const q = main[p.key] || 0;
+                  return `<tr>
+                    <td class="fw-700">${esc(p.name)}</td>
+                    <td class="num-cell fw-800">${fmtInt(q)}</td>
+                    ${subWhs.map(w=>`<td class="num-cell">${fmtInt(byWh[w][p.key]||0)}</td>`).join('')}
+                    <td><span class="badge ${q<=0?'badge-err':(q<=20?'badge-warn':'badge-ok')}">${q<=0?'نفذ الرصيد':(q<=20?'منخفض':'متوفر')}</span></td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+    // Mode B: Sales Rep Dashboard -> rep's own sales, collections, custody & latest invoices ONLY!
+    if (ownRepOnly()) {
+      const rn = currentRepName();
+      const mySales = filterByRepScope(DB.sales, 'sale');
+      const myCols = filterByRepScope(DB.collections, 'col');
+      const myYrSales = mySales.filter(s => s.date && s.date.startsWith(yr + '-'));
+      const myYrCols = myCols.filter(c => c.date && c.date.startsWith(yr + '-'));
+      const totS = myYrSales.reduce((a,s)=>a+(Number(s.total)||0), 0);
+      const totC = myYrCols.reduce((a,c)=>a+(Number(c.amount)||0), 0);
+      const cust = rn ? getRepCustody(rn) : { custody: 0, col: 0, exp: 0, hov: 0 };
+      const latest = [...mySales].sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0, 10);
+      return `
+        <div class="grid grid-3">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>مبيعاتي (${yr})</span><span class="kpi-icon">📈</span></div>
+            <div class="kpi-value tabular">${fmt(totS, 0)}</div>
+            <div class="kpi-foot">${myYrSales.length} فاتورة باسمك / منطقتك</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>تحصيلاتي (${yr})</span><span class="kpi-icon">💵</span></div>
+            <div class="kpi-value tabular text-ok">${fmt(totC, 0)}</div>
+            <div class="kpi-foot">${myYrCols.length} حركة تحصيل</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>عهدتي النقدية الحالية</span><span class="kpi-icon">💼</span></div>
+            <div class="kpi-value tabular ${cust.custody>0?'text-warn':'text-ok'}">${fmt(cust.custody, 2)}</div>
+            <div class="kpi-foot">${esc(rn || 'غير مربوط بمندوب')}</div>
+          </div>
+        </div>
+        <div class="spacer"></div>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">أحدث فواتيري (${latest.length})</h2>
+            <div class="row-flex">
+              ${can('sales') ? `<button class="btn btn-primary btn-sm" onclick="openSaleModal()">+ فاتورة جديدة</button>` : ''}
+              ${can('collections') ? `<button class="btn btn-sm" onclick="openCollectionModal()">+ تحصيل</button>` : ''}
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>التاريخ</th><th>العميل</th><th>المنطقة</th><th>الخصم</th><th>الإجمالي</th><th></th></tr></thead>
+              <tbody>
+                ${latest.map(s => `<tr>
+                  <td class="ltr">${esc(s.date)}</td>
+                  <td class="fw-700">${esc(s.customer)}</td>
+                  <td class="fs-12 muted">${esc([s.city, s.governorate].filter(Boolean).join(' - '))}</td>
+                  <td class="num-cell">${fmtPct(s.discount)}</td>
+                  <td class="num-cell fw-800">${fmt(s.total)}</td>
+                  <td>${can('whatsapp_export') ? `<button class="btn btn-wa btn-sm" onclick="openWaPdfModal('sale','${esc(s.id)}')">PDF</button>` : ''}</td>
+                </tr>`).join('') || '<tr><td colspan="6" class="empty-state">لا توجد فواتير مسجلة باسمك بعد</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+    // Mode C: Admin / Full Dashboard (v10 untouched)
     const totalSalesAll = DB.sales.reduce((a,s) => a + (Number(s.total)||0), 0);
     const totalColsAll = DB.collections.reduce((a,c) => a + (Number(c.amount)||0), 0);
     const allRets = ensureReturns();
@@ -1878,7 +2115,7 @@
     const f = STATE.salesFilter;
     const yr = String(STATE.year);
     const q = (f.q || '').trim().toLowerCase();
-    return DB.sales.filter(s => {
+    return filterByRepScope(DB.sales, 'sale').filter(s => {
       if (f.year !== 'all' && s.date && !s.date.startsWith(yr + '-')) return false;
       if (f.month && s.date.slice(5,7) !== f.month) return false;
       if (f.warehouse && s.warehouse !== f.warehouse) return false;
@@ -1965,9 +2202,9 @@
                 <td class="num-cell">${fmtPct(s.discount)}${s.cashDiscount ? ` <span class="muted">+${fmtPct(s.cashDiscount)}</span>` : ''}</td>
                 <td class="num-cell fw-800">${fmt(s.total)}</td>
                 <td style="white-space:nowrap;">
-                  <button class="btn btn-sm btn-wa" onclick="openWaPdfModal('sale','${esc(s.id)}')" title="إرسال الفاتورة PDF على واتساب للطباعة">واتساب PDF</button>
-                  <button class="btn btn-sm" onclick="openSaleModal('${esc(s.id)}')">تعديل</button>
-                  <button class="btn btn-sm btn-danger" onclick="deleteSale('${esc(s.id)}')">حذف</button>
+                  ${can('whatsapp_export') ? `<button class="btn btn-sm btn-wa" onclick="openWaPdfModal('sale','${esc(s.id)}')" title="إرسال الفاتورة PDF على واتساب للطباعة">واتساب PDF</button>` : ''}
+                  ${can('edit_delete_invoices') ? `<button class="btn btn-sm" onclick="openSaleModal('${esc(s.id)}')">تعديل</button>
+                  <button class="btn btn-sm btn-danger" onclick="deleteSale('${esc(s.id)}')">حذف</button>` : ''}
                 </td>
               </tr>`;
             }).join('')}
@@ -2001,15 +2238,15 @@
           </div>
         </div>
         <div class="grid grid-4">
-          <div class="field"><label>المخزن / المندوب</label><input id="sf_warehouse" list="dlWarehouses" value="${esc(s ? (s.warehouse||'الرئيسي') : (currentRepName()||'الرئيسي'))}" /></div>
+          <div class="field"><label>المخزن / المندوب${ownRepOnly()?' 🔒':''}</label><input id="sf_warehouse" list="dlWarehouses" value="${esc(ownRepOnly() ? (currentRepName()||'') : (s ? (s.warehouse||'الرئيسي') : (currentRepName()||'الرئيسي')))}" ${ownRepOnly()?'readonly style="opacity:0.85;"':''} /></div>
           <div class="field"><label>المدينة / المركز</label><input id="sf_city" list="dlCities" value="${esc(s ? s.city : '')}" onchange="autoFillGovFromCity('sf_city','sf_gov')" /></div>
           <div class="field"><label>المحافظة</label><input id="sf_gov" list="dlGovs" value="${esc(s ? s.governorate : '')}" /></div>
           <div class="field"><label>رقم الفاتورة</label><input id="sf_invNo" value="${esc(s ? s.invoiceNo : '')}" /></div>
         </div>
         <div class="grid grid-3">
-          <div class="field"><label>الخصم الأساسي (%)</label><input id="sf_disc" type="number" step="0.01" value="${s ? (s.discount*100).toFixed(2) : 20}" oninput="recalcSaleModal()" /></div>
-          <div class="field"><label>خصم نقدي إضافي (%)</label><input id="sf_cdisc" type="number" step="0.01" value="${s ? (s.cashDiscount*100).toFixed(2) : 0}" oninput="recalcSaleModal()" /></div>
-          <div class="field"><label>إجمالي الفاتورة (تلقائي / قابل للتعديل)</label><input id="sf_total" type="number" step="0.01" value="${s ? s.total : 0}" style="font-weight:800;" /></div>
+          <div class="field"><label>الخصم الأساسي (%)${!can('edit_discount')?' 🔒 ثابت حسب العميل':''}</label><input id="sf_disc" type="number" step="0.01" value="${s ? (s.discount*100).toFixed(2) : 20}" ${!can('edit_discount')?'readonly style="opacity:0.75;background:var(--secondary);"':'oninput="recalcSaleModal()"'} /></div>
+          <div class="field"><label>خصم نقدي إضافي (%)${!can('edit_discount')?' 🔒':''}</label><input id="sf_cdisc" type="number" step="0.01" value="${s ? (s.cashDiscount*100).toFixed(2) : 0}" ${!can('edit_discount')?'readonly style="opacity:0.75;background:var(--secondary);"':'oninput="recalcSaleModal()"'} /></div>
+          <div class="field"><label>إجمالي الفاتورة (${!can('edit_discount')?'محسوب تلقائياً 🔒':'تلقائي / قابل للتعديل'})</label><input id="sf_total" type="number" step="0.01" value="${s ? s.total : 0}" style="font-weight:800;${!can('edit_discount')?'opacity:0.85;':''}" ${!can('edit_discount')?'readonly':''} /></div>
         </div>
         <div class="table-wrap">
           <table>
@@ -2086,11 +2323,11 @@
       customer,
       city: document.getElementById('sf_city').value.trim(),
       governorate: document.getElementById('sf_gov').value.trim(),
-      warehouse: document.getElementById('sf_warehouse').value.trim() || 'الرئيسي',
-      rep: (()=>{ const w=document.getElementById('sf_warehouse').value.trim(); return DB.reps.some(r=>r.name===w)?w:(currentRepName()||''); })(),
-      discount: (parseFloat(document.getElementById('sf_disc').value) || 0) / 100,
-      cashDiscount: (parseFloat(document.getElementById('sf_cdisc').value) || 0) / 100,
-      total: Math.round((parseFloat(document.getElementById('sf_total').value) || 0) * 100) / 100,
+      warehouse: ownRepOnly() ? (currentRepName() || 'الرئيسي') : (document.getElementById('sf_warehouse').value.trim() || 'الرئيسي'),
+      rep: ownRepOnly() ? (currentRepName() || '') : (()=>{ const w=document.getElementById('sf_warehouse').value.trim(); return DB.reps.some(r=>r.name===w)?w:(currentRepName()||''); })(),
+      discount: (()=>{ const cm=DB.customers.find(x=>x.name===customer); return (!can('edit_discount') && cm) ? (Number(cm.discount)||0) : (parseFloat(document.getElementById('sf_disc').value)||0)/100; })(),
+      cashDiscount: (()=>{ const cm=DB.customers.find(x=>x.name===customer); return (!can('edit_discount') && cm) ? (Number(cm.cashDiscount)||0) : (parseFloat(document.getElementById('sf_cdisc').value)||0)/100; })(),
+      total: (()=>{ const cm=DB.customers.find(x=>x.name===customer); const d=(!can('edit_discount') && cm)?(Number(cm.discount)||0):(parseFloat(document.getElementById('sf_disc').value)||0)/100; const cd=(!can('edit_discount') && cm)?(Number(cm.cashDiscount)||0):(parseFloat(document.getElementById('sf_cdisc').value)||0)/100; return !can('edit_discount') ? calcInvoiceTotal(items, date, d, cd) : Math.round((parseFloat(document.getElementById('sf_total').value)||0)*100)/100; })(),
       items,
       bonuses
     };
@@ -2111,6 +2348,7 @@
     renderView();
   }
   async function deleteSale(id) {
+    if (!can('edit_delete_invoices')) { toast('غير مصرح لك بحذف الفواتير — اطلب من المدير تفعيل الصلاحية'); return; }
     if (!confirm(`متأكد من حذف الفاتورة رقم #${id}؟`)) return;
     DB.sales = DB.sales.filter(x => !eqId(x.id, id));
     enqueueSync('sales', id, null, true);
@@ -2225,7 +2463,7 @@
         </div>
         <div class="field"><label>المبلغ (ج.م) *</label><input id="cf_amount" type="number" step="0.01" value="${c?c.amount:''}" /></div>
         <div class="field"><label>التاريخ *</label><input id="cf_date" type="date" value="${esc(c?c.date:todayStr())}" /></div>
-        <div class="field"><label>المندوب</label><input id="cf_rep" list="dlReps" value="${esc(c?c.rep:'')}" placeholder="اختياري (مثلاً عبدالله)" /></div>
+        <div class="field"><label>المندوب${ownRepOnly()?' 🔒':''}</label><input id="cf_rep" list="dlReps" value="${esc(ownRepOnly() ? (currentRepName()||'') : (c?c.rep:''))}" placeholder="اختياري (مثلاً عبدالله)" ${ownRepOnly()?'readonly style="opacity:0.85;"':''} /></div>
         <div class="field"><label>رقم الفاتورة</label><input id="cf_inv" value="${esc(c?c.invoiceNo:'')}" /></div>
         <div class="field"><label>المدينة / المركز</label><input id="cf_city" list="dlCities" value="${esc(c?c.city:'')}" onchange="autoFillGovFromCity('cf_city','cf_gov')" /></div>
         <div class="field"><label>المحافظة</label><input id="cf_gov" list="dlGovs" value="${esc(c?c.governorate:'')}" /></div>
@@ -2263,6 +2501,7 @@
     renderView();
   }
   async function deleteCollection(id) {
+    if (!can('edit_delete_invoices')) { toast('غير مصرح لك بحذف التحصيلات — اطلب من المدير تفعيل الصلاحية'); return; }
     if (!confirm(`متأكد من حذف التحصيل #${id}؟`)) return;
     DB.collections = DB.collections.filter(x => !eqId(x.id, id));
     enqueueSync('collections', id, null, true);
@@ -2278,8 +2517,16 @@
     navigate('search');
   }
   function viewSearch() {
-    const names = getAllCustomerNames();
-    const selected = STATE.searchCustomer;
+    const names = getAllCustomerNames().filter(isCustomerInRepScope);
+    let selected = STATE.searchCustomer;
+    if (selected && ownRepOnly() && !isCustomerInRepScope(selected)) {
+      return `<div class="perm-blocked">
+        <div style="font-size:36px;margin-bottom:8px;">🔒</div>
+        <h2 style="margin:0 0 6px;">هذا العميل خارج نطاق فواتيرك ومنطقتك</h2>
+        <p class="muted fs-12">يمكنك فقط عرض كشف حساب وخصم العملاء المرتبطين بفواتيرك ومنطقتك.</p>
+        <button class="btn btn-primary btn-sm" onclick="STATE.searchCustomer='';renderView()">← العودة لعملائي</button>
+      </div>`;
+    }
     let body = '';
     if (selected) {
       const mFilter = STATE.stmtMonth || '';
@@ -2570,7 +2817,7 @@
             return `<div class="kpi-card">
               <div class="kpi-label"><span class="fw-700">${esc(p.name)}</span><span class="badge ${qty<=0?'badge-err':(qty<=20?'badge-warn':'badge-ok')}">الرئيسي</span></div>
               <div class="kpi-value tabular">${fmtInt(qty)} <span class="fs-12 muted" style="font-weight:500;">عبوة</span></div>
-              <div class="kpi-foot">لدى المناديب/الفروع: <strong class="tabular">${fmtInt(repSum)}</strong>${retGoodAllCount>0?` • مرتجع سليم: <strong class="tabular">${fmtInt(Object.values(returnedByWh||{}).reduce((a,m)=>a+(m[p.key]||0),0))}</strong>`:''} • ربح متوقع: <strong class="tabular text-ok">${fmt(info.profit,0)}</strong></div>
+              <div class="kpi-foot">لدى المناديب/الفروع: <strong class="tabular">${fmtInt(repSum)}</strong>${retGoodAllCount>0?` • مرتجع سليم: <strong class="tabular">${fmtInt(Object.values(returnedByWh||{}).reduce((a,m)=>a+(m[p.key]||0),0))}</strong>`:''}${can('costs_profits') ? ` • ربح متوقع: <strong class="tabular text-ok">${fmt(info.profit,0)}</strong>` : ''}</div>
             </div>`;
           }).join('')}
         </div>
@@ -2578,14 +2825,14 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h3 class="card-title">إجمالي قيمة أرباح مخزون الشركة الحالي</h3>
-              <div class="card-sub">مطابق لمعادلة <code>CalculateAndSaveInventoryProfit</code>: (آخر سعر × ${DB.meta.profitFactor} − آخر تكلفة) × الرصيد</div>
+              <h3 class="card-title">${can('costs_profits') ? 'إجمالي قيمة أرباح مخزون الشركة الحالي' : 'جرد المخزن الرئيسي وكل مخازن المناديب (كميات فقط)'}</h3>
+              <div class="card-sub">${can('costs_profits') ? `مطابق لمعادلة <code>CalculateAndSaveInventoryProfit</code>: (آخر سعر × ${DB.meta.profitFactor} − آخر تكلفة) × الرصيد` : 'يعرض الأرصدة الفعلية في الرئيسي وجميع مخازن المناديب'}</div>
             </div>
-            <div class="row-flex" style="gap:10px;"><div class="kpi-value tabular text-ok">${fmt(invProf.total)} ج.م</div><button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','inventory')">📄 واتساب PDF</button></div>
+            <div class="row-flex" style="gap:10px;">${can('costs_profits') ? `<div class="kpi-value tabular text-ok">${fmt(invProf.total)} ج.م</div>` : ''}${can('whatsapp_export') ? `<button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','inventory')">📄 واتساب PDF</button>` : ''}</div>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>الصنف</th><th>رصيد الرئيسي</th>${subWhs.map(w=>`<th>${esc(w)}</th>`).join('')}<th>آخر سعر</th><th>آخر تكلفة</th><th>صافي ربح الوحدة</th><th>إجمالي ربح المخزون</th></tr></thead>
+              <thead><tr><th>الصنف</th><th>رصيد الرئيسي</th>${subWhs.map(w=>`<th>${esc(w)}</th>`).join('')}${can('costs_profits') ? '<th>آخر سعر</th><th>آخر تكلفة</th><th>صافي ربح الوحدة</th><th>إجمالي ربح المخزون</th>' : ''}</tr></thead>
               <tbody>
                 ${DB.products.map(p => {
                   const x = invProf.byProd[p.key];
@@ -2594,10 +2841,10 @@
                     <td class="fw-700">${esc(p.name)}</td>
                     <td class="num-cell fw-800">${fmtInt(x.stock)}</td>
                     ${subWhs.map(w=>`<td class="num-cell">${fmtInt(byWh[w][p.key]||0)}</td>`).join('')}
-                    <td class="num-cell">${fmt(x.latestPrice)}</td>
+                    ${can('costs_profits') ? `<td class="num-cell">${fmt(x.latestPrice)}</td>
                     <td class="num-cell">${fmt(x.latestCost)}</td>
                     <td class="num-cell text-ok">${fmt(up)}</td>
-                    <td class="num-cell fw-700 text-ok">${fmt(x.profit)}</td>
+                    <td class="num-cell fw-700 text-ok">${fmt(x.profit)}</td>` : ''}
                   </tr>`;
                 }).join('')}
               </tbody>
@@ -2640,7 +2887,7 @@
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">${mtype==='manufactured'?'وارد تصنيع للمخزن':(mtype==='repDeliveries'?'تسليم بضاعة للمناديب (من الرئيسي)':'بضاعة إلى عينات')}</h3>
-            <div class="row-flex"><button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','inventory')">📄 واتساب PDF</button><button class="btn btn-primary btn-sm" onclick="openStockMoveModal('${mtype}')">+ إضافة حركة</button></div>
+            <div class="row-flex">${can('whatsapp_export') ? `<button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','inventory')">📄 واتساب PDF</button>` : ''}${can('inventory_edit') ? `<button class="btn btn-primary btn-sm" onclick="openStockMoveModal('${mtype}')">+ إضافة حركة</button>` : ''}</div>
           </div>
           <div class="table-wrap">
             <table>
@@ -2650,7 +2897,7 @@
                   <td class="ltr">${esc(r.date)}</td>
                   ${mtype==='samples'?`<td>${esc(r.rep||'الرئيسي')}</td>`:(mtype==='repDeliveries'?`<td><span class="badge badge-primary">${esc(r.rep||'عبدالله')}</span></td>`:'')}
                   <td class="fs-12">${Object.entries(r.items).map(([k,v])=>`${prodName(k)}: <strong>${v}</strong>`).join(' • ')}</td>
-                  <td><button class="btn btn-sm btn-danger" onclick="deleteStockMove('${mtype}','${esc(r.date)}',${i})">حذف</button></td>
+                  <td>${can('edit_delete_invoices') ? `<button class="btn btn-sm btn-danger" onclick="deleteStockMove('${mtype}','${esc(r.date)}',${i})">حذف</button>` : '<span class="muted fs-12">—</span>'}</td>
                 </tr>`).join('')}
               </tbody>
             </table>
@@ -2661,7 +2908,7 @@
     return `
       <div class="tabs">
         <button class="tab-btn ${STATE.invTab==='stock'?'active':''}" onclick="STATE.invTab='stock';renderView()">رصيد الجرد الحي</button>
-        <button class="tab-btn ${STATE.invTab==='warehouses'?'active':''}" onclick="STATE.invTab='warehouses';renderView()">حسابات المخازن</button>
+        ${can('costs_profits') ? `<button class="tab-btn ${STATE.invTab==='warehouses'?'active':''}" onclick="STATE.invTab='warehouses';renderView()">حسابات المخازن</button>` : ''}
         <button class="tab-btn ${STATE.invTab==='manufactured'?'active':''}" onclick="STATE.invTab='manufactured';renderView()">وارد تصنيع</button>
         <button class="tab-btn ${STATE.invTab==='repDeliveries'?'active':''}" onclick="STATE.invTab='repDeliveries';renderView()">تسليم لمندوب</button>
         <button class="tab-btn ${STATE.invTab==='samples'?'active':''}" onclick="STATE.invTab='samples';renderView()">العينات</button>
@@ -3217,6 +3464,7 @@
   function viewReports() {
     const yr = STATE.year;
     const years = getAllYears().sort((a,b)=>a-b);
+    if (!can('other_reps_regions') && can('rep_reports')) { STATE.reportTab = 'reps'; if (ownRepOnly()) STATE.reportRep = currentRepName() || '__none__'; }
     let body = '';
 
     if (STATE.reportTab === 'yearly') {
@@ -3684,7 +3932,7 @@
             <div class="field"><label style="color:#475569;">اسم العميل</label><input value="${esc(inv.customer)}" onchange="selectTaxCustomer(this.value)" /></div>
             <div class="field"><label style="color:#475569;">تاريخ الفاتورة</label><input type="date" value="${esc(inv.date)}" onchange="STATE.taxInv.date=this.value;syncTaxPricesFromTable(false);renderView()" /></div>
             <div class="field"><label style="color:#475569;">العنوان</label><input value="${esc(inv.address)}" onchange="STATE.taxInv.address=this.value" /></div>
-            <div class="field"><label style="color:#475569;">الخصم (%)</label><input type="number" step="1" value="${Math.round(d*100)}" onchange="STATE.taxInv.discount=(+this.value||0)/100;renderView()" /></div>
+            <div class="field"><label style="color:#475569;">الخصم (%)${!can('edit_discount')?' 🔒':''}</label><input type="number" step="1" value="${Math.round(d*100)}" ${!can('edit_discount')?'readonly style="opacity:0.75;"':'onchange="STATE.taxInv.discount=(+this.value||0)/100;renderView()"'} /></div>
           </div>
 
           <div style="overflow-x:auto;">
@@ -5095,35 +5343,42 @@
       const invProf = computeInventoryProfit();
       const subWhs = Object.keys(byWh).filter(w => w !== 'الرئيسي');
       if (STATE.invTab === 'stock') {
+        const showFin = can('costs_profits');
         const rows = DB.products.map(p => {
           const x = invProf.byProd[p.key];
           const up = (x.latestPrice * DB.meta.profitFactor) - x.latestCost;
-          return [p.name, fmtInt(x.stock), ...subWhs.map(w => fmtInt(byWh[w][p.key]||0)), fmt(x.latestPrice), fmt(x.latestCost), fmt(up), fmt(x.profit, 0)];
+          return showFin
+            ? [p.name, fmtInt(x.stock), ...subWhs.map(w => fmtInt(byWh[w][p.key]||0)), fmt(x.latestPrice), fmt(x.latestCost), fmt(up), fmt(x.profit, 0)]
+            : [p.name, fmtInt(x.stock), ...subWhs.map(w => fmtInt(byWh[w][p.key]||0))];
         });
         const totalUnits = DB.products.reduce((a,p)=>a+(main[p.key]||0), 0);
         const totalRepUnits = subWhs.reduce((a,w)=>a+DB.products.reduce((x,p)=>x+(byWh[w][p.key]||0),0), 0);
-        rows.push(['الإجمالي', fmtInt(totalUnits), ...subWhs.map(w=>fmtInt(DB.products.reduce((x,p)=>x+(byWh[w][p.key]||0),0))), '—', '—', '—', fmt(invProf.total, 0)]);
+        rows.push(showFin
+          ? ['الإجمالي', fmtInt(totalUnits), ...subWhs.map(w=>fmtInt(DB.products.reduce((x,p)=>x+(byWh[w][p.key]||0),0))), '—', '—', '—', fmt(invProf.total, 0)]
+          : ['الإجمالي', fmtInt(totalUnits), ...subWhs.map(w=>fmtInt(DB.products.reduce((x,p)=>x+(byWh[w][p.key]||0),0)))]);
         return {
           fileName: `Bonita-Inventory-${todayStr()}.pdf`, phone: '',
           landscape: subWhs.length > 2,
-          title: 'جرد مخازن الشركة وأرباح المخزون', docNoLabel: 'تاريخ الجرد', docNo: todayStr(),
-          subtitle: `معامل صافي الربح: ${DB.meta.profitFactor} | عدد الأصناف: ${DB.products.length}`,
+          title: showFin ? 'جرد مخازن الشركة وأرباح المخزون' : 'جرد مخازن الشركة (كميات فقط)', docNoLabel: 'تاريخ الجرد', docNo: todayStr(),
+          subtitle: showFin ? `معامل صافي الربح: ${DB.meta.profitFactor} | عدد الأصناف: ${DB.products.length}` : `عدد الأصناف: ${DB.products.length}`,
           date: todayStr(), hasTotalRow: true, accentLastCol: true,
-          textFallback: () => `*جرد مخازن ${DB.meta.companyAr} (${todayStr()})*\n` + DB.products.map(p=>`• ${p.name}: ${fmtInt(main[p.key]||0)}`).join('\n') + `\nأرباح المخزون: *${fmt(invProf.total,0)} ج.م*`,
+          textFallback: () => `*جرد مخازن ${DB.meta.companyAr} (${todayStr()})*\n` + DB.products.map(p=>`• ${p.name}: ${fmtInt(main[p.key]||0)}`).join('\n') + (showFin ? `\nأرباح المخزون: *${fmt(invProf.total,0)} ج.م*` : ''),
           columns: equalCols([
-            { label: 'الصنف', w: 20, align: 'right' },
-            { label: 'الرئيسي', w: 11, dir: 'ltr' },
-            ...subWhs.map(w => ({ label: w, w: 10, dir: 'ltr' })),
-            { label: 'آخر سعر', w: 11, dir: 'ltr' },
-            { label: 'التكلفة', w: 11, dir: 'ltr' },
-            { label: 'ربح الوحدة', w: 12, dir: 'ltr' },
-            { label: 'ربح المخزون', w: 15, dir: 'ltr' },
+            { label: 'الصنف', w: showFin?20:32, align: 'right' },
+            { label: 'الرئيسي', w: showFin?11:18, dir: 'ltr' },
+            ...subWhs.map(w => ({ label: w, w: showFin?10:18, dir: 'ltr' })),
+            ...(showFin ? [
+              { label: 'آخر سعر', w: 11, dir: 'ltr' },
+              { label: 'آخر تكلفة', w: 11, dir: 'ltr' },
+              { label: 'ربح الوحدة', w: 12, dir: 'ltr' },
+              { label: 'ربح المخزون', w: 14, dir: 'ltr' },
+            ] : [])
           ]),
           rows,
           summary: [
-            { label: 'وحدات الرئيسي', value: fmtInt(totalUnits), color: '#0f172a' },
-            { label: 'وحدات المناديب', value: fmtInt(totalRepUnits), color: '#334155' },
-            { label: 'أرباح المخزون (ج.م)', value: fmt(invProf.total, 0), color: '#0f766e' },
+            { label: 'عبوات الرئيسي', value: fmtInt(totalUnits) },
+            { label: 'عبوات المناديب', value: fmtInt(totalRepUnits) },
+            ...(showFin ? [{ label: 'أرباح المخزون (ج.م)', value: fmt(invProf.total, 0), color: '#059669' }] : [])
           ]
         };
       } else if (STATE.invTab === 'warehouses') {
@@ -5774,7 +6029,7 @@
     const q = (STATE.pmSearch || '').trim().toLowerCase();
     const rows = [];
     let totalQty = 0, totalBonus = 0, totalVal = 0, retGoodQty = 0, retExpQty = 0;
-    for (const s of DB.sales) {
+    for (const s of filterByRepScope(DB.sales, 'sale')) {
       if (mode === 'year' && (!s.date || !s.date.startsWith(yr + '-'))) continue;
       if (mode === 'month' && (!s.date || !s.date.startsWith(yr + '-' + mo))) continue;
       const qty = Number(s.items[pk]) || 0;
@@ -5810,12 +6065,12 @@
       <div class="grid grid-4" style="margin-bottom:14px;">
         <div class="kpi-card"><div class="kpi-label">إجمالي الكمية المباعة</div><div class="kpi-value tabular">${fmtInt(d.totalQty)} <span class="fs-12 muted">عبوة</span></div><div class="kpi-foot">${esc(d.pName)}${(d.retGoodQty||d.retExpQty)?` • مرتجع سليم: ${fmtInt(d.retGoodQty)} • هالك: ${fmtInt(d.retExpQty)}`:''}</div></div>
         <div class="kpi-card"><div class="kpi-label">إجمالي البونص</div><div class="kpi-value tabular">${fmtInt(d.totalBonus)}</div><div class="kpi-foot">وحدة مجانية</div></div>
-        <div class="kpi-card"><div class="kpi-label">إجمالي القيمة المالية</div><div class="kpi-value tabular text-ok">${fmt(d.totalVal,0)}</div><div class="kpi-foot">جنيه مصري (صافي بعد الخصم)</div></div>
+        ${can('costs_profits') ? `<div class="kpi-card"><div class="kpi-label">إجمالي القيمة المالية</div><div class="kpi-value tabular text-ok">${fmt(d.totalVal,0)}</div><div class="kpi-foot">جنيه مصري (صافي بعد الخصم)</div></div>` : `<div class="kpi-card"><div class="kpi-label">صافي الكمية (بعد المرتجعات)</div><div class="kpi-value tabular text-primary">${fmtInt(d.totalQty - (d.retGoodQty||0) - (d.retExpQty||0))}</div><div class="kpi-foot">مباع − مرتجع سليم وهالك</div></div>`}
         <div class="kpi-card"><div class="kpi-label">عدد الفواتير</div><div class="kpi-value tabular text-primary">${d.rows.length}</div><div class="kpi-foot">فاتورة تحتوي على الصنف</div></div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>التاريخ</th><th>الفاتورة</th><th>العميل</th><th>المندوب / المخزن</th><th>المنطقة</th><th>الكمية</th><th>بونص</th><th>القيمة</th></tr></thead>
+          <thead><tr><th>التاريخ</th><th>الفاتورة</th><th>العميل</th><th>المندوب / المخزن</th><th>المنطقة</th><th>الكمية</th><th>بونص</th>${can('costs_profits')?'<th>القيمة</th>':''}</tr></thead>
           <tbody>
             ${d.rows.slice(0,250).map(r => `<tr>
               <td class="ltr">${esc(r.date)}</td>
@@ -5825,7 +6080,7 @@
               <td class="fs-12 muted">${esc(r.area)}</td>
               <td class="num-cell fw-800">${fmtInt(r.qty)}</td>
               <td class="num-cell muted">${r.bonus?fmtInt(r.bonus):'—'}</td>
-              <td class="num-cell fw-700 text-ok">${fmt(r.val,0)}</td>
+              ${can('costs_profits') ? `<td class="num-cell fw-700 text-ok">${fmt(r.val,0)}</td>` : ''}
             </tr>`).join('') || '<tr><td colspan="8" class="empty-state">لا توجد حركة بيع لهذا المنتج في الفترة المحددة</td></tr>'}
           </tbody>
         </table>
@@ -6087,7 +6342,7 @@
     const f = STATE.retFilter || {};
     const q = (f.q || '').trim().toLowerCase();
     const yrPrefix = String(STATE.year) + '-';
-    return ensureReturns().filter(r => {
+    return filterByRepScope(ensureReturns(), 'ret').filter(r => {
       if (!f.allYears && r.date && !r.date.startsWith(yrPrefix)) return false;
       if (f.month && r.date && !r.date.startsWith(yrPrefix + f.month)) return false;
       if (f.condition && r.condition !== f.condition) return false;
@@ -6133,11 +6388,15 @@
           <div class="kpi-value tabular text-err">${fmt(expTot)}</div>
           <div class="kpi-foot">${expList.length} حركة • ${fmtInt(expUnits)} عبوة (لم تعد للمخزن)</div>
         </div>
-        <div class="kpi-card">
+        ${can('costs_profits') ? `<div class="kpi-card">
           <div class="kpi-label"><span>خسارة الهالك بالتكلفة</span><span class="kpi-icon">📉</span></div>
           <div class="kpi-value tabular text-warn">${fmt(expCost)}</div>
           <div class="kpi-foot">بتكلفة الوحدة بتاريخ المرتجع</div>
-        </div>
+        </div>` : `<div class="kpi-card">
+          <div class="kpi-label"><span>إجمالي العبوات المرتجعة</span><span class="kpi-icon">📦</span></div>
+          <div class="kpi-value tabular">${fmtInt(goodUnits + expUnits)}</div>
+          <div class="kpi-foot">سليم: ${fmtInt(goodUnits)} • هالك: ${fmtInt(expUnits)}</div>
+        </div>`}
       </div>
 
       <div class="table-wrap">
@@ -6168,12 +6427,12 @@
                 <td class="fs-12 muted">${esc(extra || '—')}</td>
                 <td class="num-cell">
                   <div class="fw-800 text-warn">${fmt(r.total)}</div>
-                  ${r.condition==='expired' && r.costTotal>0 ? `<div class="fs-12 text-err">تكلفة: ${fmt(r.costTotal)}</div>` : ''}
+                  ${can('costs_profits') && r.condition==='expired' && r.costTotal>0 ? `<div class="fs-12 text-err">تكلفة: ${fmt(r.costTotal)}</div>` : ''}
                 </td>
                 <td class="no-print" style="white-space:nowrap;">
-                  <button class="btn btn-wa btn-sm" onclick="openWaPdfModal('return','${esc(r.id)}')">PDF</button>
-                  <button class="btn btn-sm" onclick="openReturnModal('${esc(r.id)}')">تعديل</button>
-                  <button class="btn btn-sm btn-danger" onclick="deleteReturn('${esc(r.id)}')">حذف</button>
+                  ${can('whatsapp_export') ? `<button class="btn btn-wa btn-sm" onclick="openWaPdfModal('return','${esc(r.id)}')">PDF</button>` : ''}
+                  ${can('edit_delete_invoices') ? `<button class="btn btn-sm" onclick="openReturnModal('${esc(r.id)}')">تعديل</button>
+                  <button class="btn btn-sm btn-danger" onclick="deleteReturn('${esc(r.id)}')">حذف</button>` : ''}
                 </td>
               </tr>`;
             }).join('') || `<tr><td colspan="7" class="empty-state">لا توجد مرتجعات أو هوالك مسجلة في هذه الفترة.<br/><br/><button class="btn btn-primary btn-sm" onclick="openReturnModal()">+ تسجيل أول مرتجع / هالك</button></td></tr>`}
@@ -6305,26 +6564,26 @@
           <div class="field"><label>سبب المرتجع</label><input id="rf_reason" value="${esc(r ? r.reason : '')}" placeholder="مثال: قرب انتهاء / إكسباير / تلف / مرتجع بيع" /></div>
         </div>
         <div class="grid grid-3">
-          <div class="field"><label>الخصم الأساسي (%)</label><input id="rf_disc" type="number" step="0.01" value="${r ? ((r.discount||0)*100).toFixed(2) : 20}" oninput="recalcReturnModal()" /></div>
-          <div class="field"><label>خصم نقدي إضافي (%)</label><input id="rf_cdisc" type="number" step="0.01" value="${r ? ((r.cashDiscount||0)*100).toFixed(2) : 0}" oninput="recalcReturnModal()" /></div>
-          <div class="field"><label>القيمة المخصومة من العميل (قابل للتعديل)</label><input id="rf_total" type="number" step="0.01" value="${r ? r.total : 0}" style="font-weight:800;" /></div>
+          <div class="field"><label>الخصم الأساسي (%)${!can('edit_discount')?' 🔒':''}</label><input id="rf_disc" type="number" step="0.01" value="${r ? ((r.discount||0)*100).toFixed(2) : 20}" ${!can('edit_discount')?'readonly style="opacity:0.75;"':'oninput="recalcReturnModal()"'} /></div>
+          <div class="field"><label>خصم نقدي إضافي (%)${!can('edit_discount')?' 🔒':''}</label><input id="rf_cdisc" type="number" step="0.01" value="${r ? ((r.cashDiscount||0)*100).toFixed(2) : 0}" ${!can('edit_discount')?'readonly style="opacity:0.75;"':'oninput="recalcReturnModal()"'} /></div>
+          <div class="field"><label>القيمة المخصومة من العميل${!can('edit_discount')?' 🔒':''}</label><input id="rf_total" type="number" step="0.01" value="${r ? r.total : 0}" style="font-weight:800;" ${!can('edit_discount')?'readonly':''} /></div>
         </div>
         <div class="grid grid-3">
           <div class="field"><label>رقم التشغيلة Batch (اختياري)</label><input id="rf_batch" class="ltr" value="${esc(r ? (r.batch||'') : '')}" placeholder="BN-2026-01" /></div>
           <div class="field"><label>تاريخ الصلاحية (اختياري)</label><input id="rf_expiry" type="month" class="ltr" value="${esc(r ? (r.expiry||'') : '')}" /></div>
-          <div class="field"><label>خسارة التكلفة (تلقائي)</label><input id="rf_costTotal" type="number" step="0.01" value="${r ? (r.costTotal||0) : 0}" readonly style="opacity:0.85;" /></div>
+          ${can('costs_profits') ? `<div class="field"><label>خسارة التكلفة (تلقائي)</label><input id="rf_costTotal" type="number" step="0.01" value="${r ? (r.costTotal||0) : 0}" readonly style="opacity:0.85;" /></div>` : `<input type="hidden" id="rf_costTotal" value="${r ? (r.costTotal||0) : 0}" />`}
         </div>
 
         <div class="table-wrap">
           <table>
-            <thead><tr><th>الصنف</th><th>سعر الجمهور</th><th>التكلفة</th><th>الكمية المرتجعة</th><th>القيمة</th></tr></thead>
+            <thead><tr><th>الصنف</th><th>سعر الجمهور</th>${can('costs_profits')?'<th>التكلفة</th>':''}<th>الكمية المرتجعة</th><th>القيمة</th></tr></thead>
             <tbody>
               ${DB.products.map(p => {
                 const q = r ? ((r.items||{})[p.key] || '') : '';
                 return `<tr>
                   <td class="fw-700">${esc(p.name)}</td>
                   <td class="num-cell muted" id="rf_pr_${p.key}">${fmt(getLatestPrice(p.key, date))}</td>
-                  <td class="num-cell muted" id="rf_co_${p.key}">${fmt(getLatestCost(p.key, date),2)}</td>
+                  ${can('costs_profits') ? `<td class="num-cell muted" id="rf_co_${p.key}">${fmt(getLatestCost(p.key, date),2)}</td>` : ''}
                   <td style="min-width:120px;">${qtySelectHtml('rf_q_' + p.key, q, 'recalcReturnModal()', '0')}</td>
                   <td class="num-cell fw-700" id="rf_sub_${p.key}">0.00</td>
                 </tr>`;
@@ -6465,6 +6724,7 @@
   }
 
   async function deleteReturn(id) {
+    if (!can('edit_delete_invoices')) { toast('غير مصرح لك بحذف المرتجعات — اطلب من المدير تفعيل الصلاحية'); return; }
     const arr = ensureReturns();
     const r = arr.find(x => eqId(x.id, id));
     if (!r) return;
@@ -6488,6 +6748,216 @@
       ].map(csvCell).join(','));
     }
     downloadFile(`returns_${todayStr()}.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+  }
+
+  // =========================================================================
+  // 15. USERS & DYNAMIC REAL-TIME PERMISSIONS (Admin Only — Supabase Realtime)
+  // =========================================================================
+  async function fetchMyProfile() {
+    if (!isCloudAuthed()) { USER_PROFILE = null; return null; }
+    try {
+      const token = await ensureValidToken();
+      const url = cleanUrl(SYNC.cfg.url);
+      const email = SYNC.session.email;
+      const resp = await fetch(`${url}/rest/v1/user_profiles?email=eq.${encodeURIComponent(email)}&limit=1`, {
+        headers: { 'apikey': SYNC.cfg.anonKey.trim(), 'Authorization': 'Bearer ' + token }
+      });
+      if (!resp.ok) return null; // table not created yet -> safe fallback
+      const rows = await resp.json();
+      if (rows && rows.length) {
+        const prof = rows[0];
+        if (prof.is_deleted || prof.is_active === false) {
+          USER_PROFILE = prof;
+          cloudLogout();
+          toast('تم إيقاف أو حذف هذا الحساب من المدير العام');
+          return null;
+        }
+        USER_PROFILE = prof;
+        saveLS('bp_user_profile_v11', prof);
+        renderNav();
+        refreshAllOpenPanes();
+        return prof;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function connectPermissionsRealtime() {
+    disconnectPermissionsRealtime();
+    if (!isCloudAuthed()) return;
+    try {
+      const wsBase = cleanUrl(SYNC.cfg.url).replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+      const key = SYNC.cfg.anonKey.trim();
+      const ws = new WebSocket(`${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(key)}&vsn=1.0.0`);
+      RT_WS = ws;
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          topic: 'realtime:public:user_profiles',
+          event: 'phx_join',
+          payload: {
+            config: { postgres_changes: [{ event: '*', schema: 'public', table: 'user_profiles' }] },
+            access_token: SYNC.session.access_token
+          },
+          ref: String(RT_REF++)
+        }));
+        RT_HB = setInterval(() => {
+          if (ws.readyState === 1) ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(RT_REF++) }));
+        }, 25000);
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.event === 'postgres_changes' && msg.payload && msg.payload.data) {
+            const rec = msg.payload.data.record || msg.payload.data.old_record;
+            if (rec && SYNC.session && (rec.email === SYNC.session.email || (USER_PROFILE && rec.id === USER_PROFILE.id))) {
+              if (msg.payload.data.type === 'DELETE' || rec.is_deleted || rec.is_active === false) {
+                cloudLogout();
+                toast('تم إيقاف صلاحيات هذا الحساب فوراً من المدير العام');
+              } else {
+                USER_PROFILE = rec;
+                saveLS('bp_user_profile_v11', rec);
+                renderNav();
+                refreshAllOpenPanes();
+                toast('تم تحديث صلاحياتك لحظياً ✓');
+              }
+            } else if (STATE.view === 'users' && isAdminUser()) {
+              loadAllUsers();
+            }
+          }
+        } catch (e) {}
+      };
+      ws.onclose = () => { clearInterval(RT_HB); };
+    } catch (e) {}
+  }
+  function disconnectPermissionsRealtime() {
+    clearInterval(RT_HB);
+    if (RT_WS) { try { RT_WS.close(); } catch (e) {} RT_WS = null; }
+  }
+
+  async function loadAllUsers() {
+    if (!isCloudAuthed() || !isAdminUser()) return;
+    try {
+      const token = await ensureValidToken();
+      const resp = await fetch(`${cleanUrl(SYNC.cfg.url)}/rest/v1/user_profiles?order=created_at.asc`, {
+        headers: { 'apikey': SYNC.cfg.anonKey.trim(), 'Authorization': 'Bearer ' + token }
+      });
+      if (!resp.ok) throw new Error('تأكد من تشغيل ملف supabase_setup.sql (v11) في Supabase SQL Editor أولاً');
+      STATE.usersList = await resp.json();
+      if (STATE.view === 'users') renderView();
+    } catch (e) { toast(e.message || 'تعذر تحميل المستخدمين'); }
+  }
+
+  async function updateUserProfilePatch(userId, patch) {
+    try {
+      const token = await ensureValidToken();
+      const resp = await fetch(`${cleanUrl(SYNC.cfg.url)}/rest/v1/user_profiles?id=eq.${encodeURIComponent(userId)}`, {
+        method: 'PATCH',
+        headers: {
+          'apikey': SYNC.cfg.anonKey.trim(), 'Authorization': 'Bearer ' + token,
+          'Content-Type': 'application/json', 'Prefer': 'return=representation'
+        },
+        body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() })
+      });
+      if (!resp.ok) throw new Error(await resp.text());
+      const rows = await resp.json();
+      if (rows && rows[0]) {
+        const idx = STATE.usersList.findIndex(u => u.id === userId);
+        if (idx >= 0) STATE.usersList[idx] = rows[0];
+        if (USER_PROFILE && USER_PROFILE.id === userId) { USER_PROFILE = rows[0]; renderNav(); }
+      }
+      toast('تم التحديث اللحظي بنجاح ✓');
+      if (STATE.view === 'users') renderView();
+    } catch (e) { toast('خطأ: ' + e.message); }
+  }
+
+  function applyUserRolePreset(userId, preset) {
+    if (preset === 'rep') {
+      updateUserProfilePatch(userId, { role: 'rep', permissions: { ...DEFAULT_REP_PERMS } });
+    } else if (preset === 'warehouse') {
+      updateUserProfilePatch(userId, { role: 'warehouse', permissions: { ...DEFAULT_WAREHOUSE_PERMS } });
+    }
+  }
+  function toggleUserPerm(userId, permKey, checked) {
+    const u = STATE.usersList.find(x => x.id === userId);
+    if (!u) return;
+    const perms = { ...(u.permissions || {}), [permKey]: !!checked };
+    updateUserProfilePatch(userId, { permissions: perms });
+  }
+  function toggleUserActive(userId, active) {
+    if (!active && !confirm('إيقاف هذا الموظف مؤقتاً؟ سيُمنع فوراً من الدخول والمزامنة مع الاحتفاظ بكل فواتيره وتحصيلاته.')) return;
+    updateUserProfilePatch(userId, { is_active: !!active });
+  }
+  async function deleteUserAccount(userId, email) {
+    if (!confirm(`حذف حساب "${email}" نهائياً من النظام؟ سيتم سحب دخوله وصلاحياته فوراً مع الحفاظ الكامل على كل الفواتير والتحصيلات التاريخية.`)) return;
+    try {
+      const token = await ensureValidToken();
+      await fetch(`${cleanUrl(SYNC.cfg.url)}/rest/v1/user_profiles?id=eq.${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+        headers: { 'apikey': SYNC.cfg.anonKey.trim(), 'Authorization': 'Bearer ' + token }
+      });
+      STATE.usersList = STATE.usersList.filter(u => u.id !== userId);
+      toast('تم حذف صلاحيات الحساب نهائياً (الفواتير والسجلات محفوظة)');
+      renderView();
+    } catch (e) { toast('خطأ أثناء الحذف: ' + e.message); }
+  }
+
+  function viewUsersPermissions() {
+    if (!isCloudAuthed()) {
+      return `<div class="perm-blocked"><h2>إدارة المستخدمين والصلاحيات</h2><p class="muted">من فضلك اربط وسجّل دخول في شاشة <strong>المزامنة السحابية (Supabase)</strong> أولاً لإدارة حسابات الموظفين لحظياً.</p><button class="btn btn-primary" onclick="navigate('sync')">فتح المزامنة السحابية</button></div>`;
+    }
+    const users = STATE.usersList || [];
+    return `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">إدارة المستخدمين والصلاحيات اللحظية</h2>
+            <div class="card-sub">أي تغيير يتم تطبيقه فوراً على جهاز الموظف عبر <strong>Supabase Realtime</strong> دون إعادة تسجيل دخول</div>
+          </div>
+          <div class="row-flex">
+            <button class="btn btn-primary btn-sm" onclick="loadAllUsers()">↻ تحديث القائمة</button>
+          </div>
+        </div>
+        <div style="padding:10px 12px;border-radius:10px;background:var(--secondary,rgba(15,118,110,0.08));font-size:12.5px;margin-bottom:14px;">
+          <strong>إضافة موظف جديد (خطوة واحدة!):</strong> أضف إيميله وباسورده من <strong>Supabase ← Authentication ← Users ← Add User</strong> ثم اضغط <strong>«↻ تحديث القائمة»</strong> هنا — سيظهر تلقائياً بفضل الـ Trigger! وبعدها اضغط <strong>«قالب مندوب»</strong> أو <strong>«قالب أمين مخزن»</strong>.
+        </div>
+        ${users.length ? users.map(u => {
+          const isAdm = u.role === 'admin';
+          const perms = u.permissions || {};
+          return `<div class="card" style="margin-bottom:12px;padding:14px;border-color:${u.is_active?'var(--border)':'var(--error,#dc2626)'};">
+            <div class="row-flex between" style="margin-bottom:10px;gap:10px;flex-wrap:wrap;">
+              <div>
+                <div class="fw-800">${esc(u.display_name || u.email)}
+                  <span class="badge ${isAdm?'badge-primary':(u.role==='warehouse'?'badge-warn':'badge-neutral')}">${isAdm?'المدير العام (Admin)':(u.role==='warehouse'?'أمين مخزن':'مندوب مبيعات')}</span>
+                  <span class="badge ${u.is_active?'badge-ok':'badge-err'}">${u.is_active?'نشط':'موقوف'}</span>
+                </div>
+                <div class="fs-12 muted ltr">${esc(u.email)}${u.rep_name?` • المندوب: ${esc(u.rep_name)}`:''}${u.rep_gov?` • المحافظة: ${esc(u.rep_gov)}`:''}</div>
+              </div>
+              <div class="row-flex" style="flex-wrap:wrap;gap:6px;">
+                ${!isAdm ? `
+                  <button class="btn btn-sm" onclick="applyUserRolePreset('${u.id}','rep')">👤 قالب مندوب</button>
+                  <button class="btn btn-sm" onclick="applyUserRolePreset('${u.id}','warehouse')">📦 قالب أمين مخزن</button>
+                  <select style="width:auto;min-width:120px;" onchange="updateUserProfilePatch('${u.id}',{rep_name:this.value})">
+                    <option value="">-- ربط بمندوب --</option>
+                    ${DB.reps.map(r=>`<option value="${esc(r.name)}" ${u.rep_name===r.name?'selected':''}>${esc(r.name)}</option>`).join('')}
+                  </select>
+                  <select style="width:auto;min-width:125px;" onchange="updateUserProfilePatch('${u.id}',{rep_gov:this.value})" title="تحديد محافظة للمندوب (اختياري)">
+                    <option value="">-- كل المناطق --</option>
+                    ${DB.governorates.map(g=>`<option value="${esc(g)}" ${u.rep_gov===g?'selected':''}>${esc(g)}</option>`).join('')}
+                  </select>
+                  <button class="btn btn-sm ${u.is_active?'btn-danger':'btn-primary'}" onclick="toggleUserActive('${u.id}', ${!u.is_active})">${u.is_active?'⏸ إيقاف':'▶ تفعيل'}</button>
+                  <button class="btn btn-sm btn-danger" onclick="deleteUserAccount('${u.id}','${esc(u.email)}')">🗑 حذف</button>
+                ` : '<span class="badge badge-ok">كامل الصلاحيات 100%</span>'}
+              </div>
+            </div>
+            ${!isAdm ? `<div class="grid grid-3" style="gap:8px;">
+              ${PERM_DEFS.map(pd => `<label class="row-flex between" style="padding:7px 10px;border-radius:9px;background:var(--background);border:1px solid var(--border);font-size:12.5px;cursor:pointer;">
+                <span>${esc(pd.label)}</span>
+                <span class="switch"><input type="checkbox" ${perms[pd.key]?'checked':''} onchange="toggleUserPerm('${u.id}','${pd.key}',this.checked)" /><span class="slider"></span></span>
+              </label>`).join('')}
+            </div>` : ''}
+          </div>`;
+        }).join('') : `<div class="empty-state">اضغط <strong>«↻ تحديث القائمة»</strong> بعد تشغيل ملف <code>supabase_setup.sql (v11)</code> في Supabase.<br/><br/><button class="btn btn-primary btn-sm" onclick="loadAllUsers()">↻ تحميل المستخدمين</button></div>`}
+      </div>`;
   }
 
   // ---------- Theme toggle (Standalone PWA) ----------
@@ -6522,7 +6992,7 @@
   const SYNC_META_KEY = 'bp_sync_meta_v1';
 
   const SUPABASE_SQL = `-- =========================================================================
--- Bonita Pharm ERP PWA v8 - Supabase Setup SQL (Single-Owner + Returns)
+-- Bonita Pharm ERP PWA v11 - Supabase Setup SQL (Hardened 3-Role Permissions)
 -- آمن 100% للتشغيل على قاعدة بياناتك الحالية (لا يحذف أي بيانات سابقة)
 -- Run once in: Supabase Dashboard -> SQL Editor -> New Query -> Run
 -- =========================================================================
@@ -6540,9 +7010,9 @@ create table if not exists public.bp_records (
 create index if not exists idx_bp_records_updated
   on public.bp_records (updated_at);
 
--- 2. Opening Balances table (أرصدة بداية المدة: المخزن الرئيسي + الخزنة + العملاء + المناديب)
+-- 2. Opening Balances table (أرصدة بداية المدة)
 create table if not exists public.opening_balances (
-  id          text primary key,              -- 'main_safe' | 'customers_all' | 'rep:<name>'
+  id          text primary key,
   kind        text not null check (kind in ('main_safe', 'customer', 'rep')),
   ref_name    text not null default '',
   cash_amount numeric(14,2) not null default 0,
@@ -6563,7 +7033,7 @@ create table if not exists public.sales_returns (
   governorate   text not null default '',
   rep           text not null default '',
   condition     text not null default 'good' check (condition in ('good', 'expired')),
-  warehouse     text not null default '',    -- empty when condition = 'expired'
+  warehouse     text not null default '',
   discount      numeric(8,4) not null default 0,
   cash_discount numeric(8,4) not null default 0,
   items         jsonb not null default '{}'::jsonb,
@@ -6576,42 +7046,195 @@ create table if not exists public.sales_returns (
   updated_at    timestamptz not null default now()
 );
 
-create index if not exists idx_sales_returns_date
-  on public.sales_returns (return_date desc);
+create index if not exists idx_sales_returns_date on public.sales_returns (return_date desc);
+create index if not exists idx_sales_returns_customer on public.sales_returns (customer);
 
-create index if not exists idx_sales_returns_customer
-  on public.sales_returns (customer);
+-- 4. User profiles & dynamic real-time permissions (14 toggles + optional rep_gov)
+create table if not exists public.user_profiles (
+  id           uuid primary key references auth.users(id) on delete cascade,
+  email        text unique not null,
+  display_name text not null default '',
+  rep_name     text not null default '',
+  rep_gov      text not null default '',
+  role         text not null default 'rep' check (role in ('admin', 'rep', 'warehouse', 'staff')),
+  is_active    boolean not null default true,
+  is_deleted   boolean not null default false,
+  permissions  jsonb not null default '{
+    "sales": true,
+    "collections": true,
+    "own_sales_only": true,
+    "edit_discount": false,
+    "edit_delete_invoices": false,
+    "returns_access": false,
+    "inventory_view": false,
+    "inventory_edit": false,
+    "product_movement": false,
+    "rep_reports": false,
+    "costs_profits": false,
+    "other_reps_regions": false,
+    "opening_balances": false,
+    "whatsapp_export": true
+  }'::jsonb,
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now()
+);
 
--- 4. Explicit privileges (required in Supabase 2026+) & simple owner-authenticated RLS
+-- Safe column upgrade if user_profiles already existed from v7
+alter table public.user_profiles add column if not exists rep_gov text not null default '';
+create index if not exists idx_user_profiles_email on public.user_profiles (email);
+
+-- 5. AUTO-TRIGGER: every new user added in Supabase Auth automatically appears in user_profiles!
+create or replace function public.bp_handle_new_auth_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.user_profiles (id, email, display_name, role, is_active, is_deleted)
+  values (new.id, coalesce(new.email, ''), split_part(coalesce(new.email, ''), '@', 1), 'rep', true, false)
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_bp_auth_user_created on auth.users;
+create trigger on_bp_auth_user_created
+  after insert on auth.users
+  for each row execute function public.bp_handle_new_auth_user();
+
+-- Backfill any existing auth.users missing from user_profiles
+insert into public.user_profiles (id, email, display_name, role, is_active, is_deleted)
+select u.id, u.email, split_part(u.email, '@', 1), 'rep', true, false
+from auth.users u
+on conflict (id) do nothing;
+
+-- Promote owner account to ADMIN with 100% permissions
+insert into public.user_profiles (id, email, display_name, role, is_active, is_deleted, permissions)
+select
+  u.id, u.email, 'المدير العام', 'admin', true, false,
+  '{
+    "sales": true,
+    "collections": true,
+    "own_sales_only": false,
+    "edit_discount": true,
+    "edit_delete_invoices": true,
+    "returns_access": true,
+    "inventory_view": true,
+    "inventory_edit": true,
+    "product_movement": true,
+    "rep_reports": true,
+    "costs_profits": true,
+    "other_reps_regions": true,
+    "opening_balances": true,
+    "whatsapp_export": true
+  }'::jsonb
+from auth.users u
+where u.email = 'aymn.adly@gmail.com'
+on conflict (id) do update
+  set role = 'admin',
+      is_active = true,
+      is_deleted = false,
+      permissions = excluded.permissions;
+
+-- 6. Security helper functions (security definer avoids RLS recursion)
+create or replace function public.bp_is_active_user()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.user_profiles
+    where id = auth.uid()
+      and is_active = true
+      and is_deleted = false
+  );
+$$;
+
+create or replace function public.bp_is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.user_profiles
+    where id = auth.uid()
+      and role = 'admin'
+      and is_active = true
+      and is_deleted = false
+  );
+$$;
+
+-- 7. Explicit privileges & hardened RLS policies (prevents self-promotion to admin!)
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on public.bp_records to authenticated;
 grant select, insert, update, delete on public.opening_balances to authenticated;
 grant select, insert, update, delete on public.sales_returns to authenticated;
+grant select, insert, update, delete on public.user_profiles to authenticated;
+grant execute on function public.bp_is_active_user() to authenticated;
+grant execute on function public.bp_is_admin() to authenticated;
 
 alter table public.bp_records enable row level security;
 alter table public.opening_balances enable row level security;
 alter table public.sales_returns enable row level security;
+alter table public.user_profiles enable row level security;
 
-drop policy if exists "bp_active_users_access" on public.bp_records;
 drop policy if exists "bp_authenticated_all" on public.bp_records;
-create policy "bp_authenticated_all" on public.bp_records
+drop policy if exists "bp_active_users_access" on public.bp_records;
+create policy "bp_active_users_access" on public.bp_records
   for all to authenticated
-  using (true)
-  with check (true);
+  using (public.bp_is_active_user())
+  with check (public.bp_is_active_user());
 
+drop policy if exists "opening_authenticated_all" on public.opening_balances;
 drop policy if exists "opening_read_active" on public.opening_balances;
 drop policy if exists "opening_write_admin" on public.opening_balances;
-drop policy if exists "opening_authenticated_all" on public.opening_balances;
-create policy "opening_authenticated_all" on public.opening_balances
-  for all to authenticated
-  using (true)
-  with check (true);
+create policy "opening_read_active" on public.opening_balances
+  for select to authenticated using (public.bp_is_active_user());
+create policy "opening_write_admin" on public.opening_balances
+  for all to authenticated using (public.bp_is_admin()) with check (public.bp_is_admin());
 
 drop policy if exists "returns_authenticated_all" on public.sales_returns;
-create policy "returns_authenticated_all" on public.sales_returns
+drop policy if exists "returns_active_access" on public.sales_returns;
+create policy "returns_active_access" on public.sales_returns
   for all to authenticated
-  using (true)
-  with check (true);
+  using (public.bp_is_active_user())
+  with check (public.bp_is_active_user());
+
+-- user_profiles: own read; ADMIN-ONLY insert/update/delete (no self-admin escalation!)
+drop policy if exists "profiles_read_own_or_admin" on public.user_profiles;
+create policy "profiles_read_own_or_admin" on public.user_profiles
+  for select to authenticated
+  using (id = auth.uid() or public.bp_is_admin());
+
+drop policy if exists "profiles_admin_write" on public.user_profiles;
+create policy "profiles_admin_write" on public.user_profiles
+  for insert to authenticated
+  with check (public.bp_is_admin());
+
+drop policy if exists "profiles_admin_update" on public.user_profiles;
+create policy "profiles_admin_update" on public.user_profiles
+  for update to authenticated
+  using (public.bp_is_admin())
+  with check (public.bp_is_admin());
+
+drop policy if exists "profiles_admin_delete" on public.user_profiles;
+create policy "profiles_admin_delete" on public.user_profiles
+  for delete to authenticated
+  using (public.bp_is_admin());
+
+-- 8. Enable Supabase Realtime on user_profiles (instant live sync!)
+do $$
+begin
+  alter publication supabase_realtime add table public.user_profiles;
+exception
+  when duplicate_object then null;
+  when undefined_object then null;
+end $$;
 `;
 
   let SYNC = {
@@ -6729,6 +7352,8 @@ create policy "returns_authenticated_all" on public.sales_returns
     };
     saveLS(SYNC_SESSION_KEY, SYNC.session);
     updateSyncPill();
+    await fetchMyProfile();
+    connectPermissionsRealtime();
     return SYNC.session;
   }
 
@@ -6762,6 +7387,8 @@ create policy "returns_authenticated_all" on public.sales_returns
   }
 
   function cloudLogout() {
+    disconnectPermissionsRealtime();
+    USER_PROFILE = null;
     SYNC.session = null;
     saveLS(SYNC_SESSION_KEY, null);
     updateSyncPill();
@@ -7133,7 +7760,7 @@ create policy "returns_authenticated_all" on public.sales_returns
     renderNav();
     navigate('dashboard');
     updateSyncPill();
-    if (isCloudAuthed() && (typeof navigator==='undefined'||navigator.onLine!==false)) syncNow({ silent: true });
+    if (isCloudAuthed() && (typeof navigator==='undefined'||navigator.onLine!==false)) { fetchMyProfile().then(()=>connectPermissionsRealtime()); syncNow({ silent: true }); }
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('./sw.js').then(reg => reg.update()).catch(() => {});
     }
