@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="بونيتا فارم" />
   <meta name="description" content="نظام إدارة المبيعات والتحصيلات والمخازن والتكلفة والأرباح لشركة بونيتا فارم" />
-  <title>بونيتا فارم v8 | نظام المبيعات والمرتجعات والأرباح</title>
+  <title>بونيتا فارم v9 | نظام المبيعات والمرتجعات والأرباح</title>
     <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -906,7 +906,7 @@
       handovers: raw.h.map(a => ({ id:a[0], rep:a[1], date:a[2], governorate:a[3], amount:a[4] })),
       returns: [],
       costHistory: JSON.parse(JSON.stringify(raw.ch)),
-      priceHistory: JSON.parse(JSON.stringify(raw.ph)),
+      priceHistory: JSON.parse(JSON.stringify(VERIFIED_PRICE_HISTORY_2020_2026)),
       stockMovements: JSON.parse(JSON.stringify(raw.sm)),
       taxProducts: JSON.parse(JSON.stringify(raw.tp)),
       reps: JSON.parse(JSON.stringify(raw.r)),
@@ -987,14 +987,40 @@
     }
     return val;
   }
+  // Invoice-verified price history (derived directly from sheet مبيعات actual totals, 2020-2026)
+  const VERIFIED_PRICE_HISTORY_2020_2026 = [
+    { id: 'ph_v1',  date: '2020-01-01', prices: { endosofy:150, ramza:200, acne:55, moist:74, endiva:50, lotion:75, balsam:59, serum:55, shampoo:65 } },
+    { id: 'ph_v2',  date: '2023-02-01', prices: { serum:65 } },
+    { id: 'ph_v3',  date: '2023-06-01', prices: { shampoo:70 } },
+    { id: 'ph_v4',  date: '2023-09-01', prices: { serum:75, endiva:65 } },
+    { id: 'ph_v5',  date: '2024-06-01', prices: { lotion:90, shampoo:89 } },
+    { id: 'ph_v6',  date: '2024-07-05', prices: { endiva:75, serum:90 } },
+    { id: 'ph_v7',  date: '2025-02-12', prices: { moist:100 } },
+    { id: 'ph_v8',  date: '2025-09-14', prices: { endiva:100, serum:120, shampoo:100 } },
+    { id: 'ph_v9',  date: '2026-05-01', prices: { moist:180, endiva:150, shampoo:150 } },
+    { id: 'ph_v10', date: '2026-10-12', prices: { acne:200 } },
+    { id: 'ph_v11', date: '2026-12-08', prices: { serum:180 } }
+  ];
+
   function getLatestCost(productKey, targetDate) {
     let val = 0, maxD = '';
-    const hist = DB.costHistory;
+    const hist = DB.costHistory || [];
     for (const row of hist) {
       if ((!targetDate || row.date <= targetDate) && row.date >= maxD) {
         const v = row.costs && row.costs[productKey];
         if (typeof v === 'number' && v > 0) {
           maxD = row.date;
+          val = v;
+        }
+      }
+    }
+    // Fallback for old invoices before a product's first recorded cost row (prevents 0 cost inflating old profits)
+    if (val === 0 && targetDate) {
+      let minD = '9999-99-99';
+      for (const row of hist) {
+        const v = row.costs && row.costs[productKey];
+        if (typeof v === 'number' && v > 0 && row.date < minD) {
+          minD = row.date;
           val = v;
         }
       }
@@ -2667,15 +2693,25 @@
     } else if (STATE.profitTab === 'prices') {
       const rows = [...DB.priceHistory].sort((a,b)=>b.date.localeCompare(a.date));
       body = `
-        <div class="row-flex between" style="margin-bottom:12px;">
-          <span class="muted fs-12">سجل تغيّر أسعار الجمهور (النظام يأخذ أحدث سعر لكل صنف بتاريخ الفاتورة أو قبله)</span>
-          <button class="btn btn-primary btn-sm" onclick="openPriceCostModal('price')">+ تحديث أسعار</button>
+        <div class="row-flex between" style="margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+          <span class="muted fs-12">سجل تغيّر أسعار الجمهور (يمكنك تعديل أو حذف أي صف، ويتزامن تلقائياً مع السحابة)</span>
+          <div class="row-flex no-print" style="gap:8px;">
+            <button class="btn btn-sm" onclick="applyVerifiedPriceHistory()" title="يستبدل جدول الأسعار بالتواريخ الحقيقية المستخرجة من الفواتير دون لمس أي فاتورة أو تحصيل">✨ تصحيح تواريخ الأسعار (2020–2026)</button>
+            <button class="btn btn-primary btn-sm" onclick="openPriceCostModal('price')">+ تحديث أسعار</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>تاريخ السريان</th>${DB.products.map(p=>`<th>${esc(p.name)}</th>`).join('')}</tr></thead>
+            <thead><tr><th>تاريخ السريان</th>${DB.products.map(p=>`<th>${esc(p.name)}</th>`).join('')}<th class="no-print">إجراءات</th></tr></thead>
             <tbody>
-              ${rows.map(r => `<tr><td class="ltr fw-700">${esc(r.date)}</td>${DB.products.map(p=>`<td class="num-cell">${r.prices[p.key]?fmt(r.prices[p.key]):'<span class="muted">—</span>'}</td>`).join('')}</tr>`).join('')}
+              ${rows.map(r => `<tr>
+                <td class="ltr fw-700">${esc(r.date)}</td>
+                ${DB.products.map(p=>`<td class="num-cell">${r.prices[p.key]?fmt(r.prices[p.key]):'<span class="muted">—</span>'}</td>`).join('')}
+                <td class="no-print" style="white-space:nowrap;">
+                  <button class="btn btn-sm" onclick="openPriceCostModal('price','${esc(r.id)}')">تعديل</button>
+                  <button class="btn btn-sm btn-danger" onclick="deletePriceCost('price','${esc(r.id)}')">حذف</button>
+                </td>
+              </tr>`).join('') || `<tr><td colspan="${DB.products.length+2}" class="empty-state">لا توجد سجلات أسعار</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -2684,14 +2720,21 @@
       const rows = [...DB.costHistory].sort((a,b)=>b.date.localeCompare(a.date));
       body = `
         <div class="row-flex between" style="margin-bottom:12px;">
-          <span class="muted fs-12">سجل تغيّر تكلفة تصنيع الوحدة</span>
+          <span class="muted fs-12">سجل تغيّر تكلفة تصنيع الوحدة (يمكنك تعديل أو حذف أي صف)</span>
           <button class="btn btn-primary btn-sm" onclick="openPriceCostModal('cost')">+ تحديث تكلفة</button>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>تاريخ السريان</th>${DB.products.map(p=>`<th>${esc(p.name)}</th>`).join('')}</tr></thead>
+            <thead><tr><th>تاريخ السريان</th>${DB.products.map(p=>`<th>${esc(p.name)}</th>`).join('')}<th class="no-print">إجراءات</th></tr></thead>
             <tbody>
-              ${rows.map(r => `<tr><td class="ltr fw-700">${esc(r.date)}</td>${DB.products.map(p=>`<td class="num-cell">${r.costs[p.key]?fmt(r.costs[p.key],2):'<span class="muted">—</span>'}</td>`).join('')}</tr>`).join('')}
+              ${rows.map(r => `<tr>
+                <td class="ltr fw-700">${esc(r.date)}</td>
+                ${DB.products.map(p=>`<td class="num-cell">${r.costs[p.key]?fmt(r.costs[p.key],2):'<span class="muted">—</span>'}</td>`).join('')}
+                <td class="no-print" style="white-space:nowrap;">
+                  <button class="btn btn-sm" onclick="openPriceCostModal('cost','${esc(r.id)}')">تعديل</button>
+                  <button class="btn btn-sm btn-danger" onclick="deletePriceCost('cost','${esc(r.id)}')">حذف</button>
+                </td>
+              </tr>`).join('') || `<tr><td colspan="${DB.products.length+2}" class="empty-state">لا توجد سجلات تكلفة</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -2724,17 +2767,27 @@
     const n = parseFloat(v);
     if (n > 0 && n <= 1) { DB.meta.profitFactor = n; enqueueSync('settings', 'meta', DB.meta, false); await saveDB(); renderView(); }
   }
-  function openPriceCostModal(kind) {
+  function openPriceCostModal(kind, editId = null) {
     const isPrice = kind === 'price';
-    openModal(isPrice ? 'إضافة تحديث أسعار جمهور' : 'إضافة تحديث تكلفة وحدة', `
-      <div class="field" style="margin-bottom:12px;"><label>تاريخ السريان *</label><input id="pc_date" type="date" value="${todayStr()}" /></div>
-      <div class="fs-12 muted" style="margin-bottom:10px;">املأ فقط الأصناف التي تغير سعرها/تكلفتها واترك الباقي فارغاً.</div>
+    const arr = isPrice ? DB.priceHistory : DB.costHistory;
+    const rec = editId ? arr.find(x => eqId(x.id, editId)) : null;
+    const valMap = rec ? (isPrice ? (rec.prices || {}) : (rec.costs || {})) : {};
+    const title = rec
+      ? (isPrice ? `تعديل سجل أسعار (${rec.date})` : `تعديل سجل تكلفة (${rec.date})`)
+      : (isPrice ? 'إضافة تحديث أسعار جمهور' : 'إضافة تحديث تكلفة وحدة');
+    openModal(title, `
+      <div class="field" style="margin-bottom:12px;"><label>تاريخ السريان *</label><input id="pc_date" type="date" value="${esc(rec ? rec.date : todayStr())}" /></div>
+      <div class="fs-12 muted" style="margin-bottom:10px;">${rec ? 'عدّل التاريخ أو أي صنف واترك باقي الأصناف فارغة.' : 'املأ فقط الأصناف التي تغير سعرها/تكلفتها واترك الباقي فارغاً.'}</div>
       <div class="grid grid-3">
-        ${DB.products.map(p => `<div class="field"><label>${esc(p.name)} (الحالي: ${fmt(isPrice?getLatestPrice(p.key,''):getLatestCost(p.key,''))})</label><input type="number" step="0.01" id="pc_${p.key}" placeholder="—" /></div>`).join('')}
+        ${DB.products.map(p => `<div class="field"><label>${esc(p.name)} (الحالي: ${fmt(isPrice?getLatestPrice(p.key,''):getLatestCost(p.key,''))})</label><input type="number" step="0.01" id="pc_${p.key}" value="${valMap[p.key] ? esc(valMap[p.key]) : ''}" placeholder="—" /></div>`).join('')}
       </div>
-    `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="savePriceCost('${kind}')">💾 حفظ التحديث</button>`);
+    `, `
+      ${rec ? `<button class="btn btn-danger" onclick="closeModal();deletePriceCost('${kind}','${esc(rec.id)}')">🗑 حذف الصف</button>` : ''}
+      <button class="btn" onclick="closeModal()">إلغاء</button>
+      <button class="btn btn-primary" onclick="savePriceCost('${kind}', ${rec ? `'${esc(rec.id)}'` : 'null'})">💾 حفظ ${rec ? 'التعديل' : 'التحديث'}</button>
+    `);
   }
-  async function savePriceCost(kind) {
+  async function savePriceCost(kind, editId = null) {
     const date = document.getElementById('pc_date').value || todayStr();
     const map = {};
     for (const p of DB.products) {
@@ -2743,18 +2796,70 @@
     }
     if (!Object.keys(map).length) { toast('أدخل قيمة لصنف واحد على الأقل'); return; }
     if (kind === 'price') {
-      const pr = { id: nextId(DB.priceHistory, 'ph'), date, prices: map };
-      DB.priceHistory.push(pr);
+      if (editId) {
+        const idx = DB.priceHistory.findIndex(x => eqId(x.id, editId));
+        if (idx >= 0) {
+          DB.priceHistory[idx] = { ...DB.priceHistory[idx], date, prices: map };
+          enqueueSync('priceHistory', DB.priceHistory[idx].id, DB.priceHistory[idx], false);
+        }
+      } else {
+        const pr = { id: nextId(DB.priceHistory, 'ph'), date, prices: map };
+        DB.priceHistory.push(pr);
+        enqueueSync('priceHistory', pr.id, pr, false);
+      }
       DB.priceHistory.sort((a,b)=>a.date.localeCompare(b.date));
-      enqueueSync('priceHistory', pr.id, pr, false);
       if (STATE.taxInv.rows.length) syncTaxPricesFromTable(true);
     } else {
-      const ch = { id: nextId(DB.costHistory, 'ch'), date, costs: map };
-      DB.costHistory.push(ch);
+      if (editId) {
+        const idx = DB.costHistory.findIndex(x => eqId(x.id, editId));
+        if (idx >= 0) {
+          DB.costHistory[idx] = { ...DB.costHistory[idx], date, costs: map };
+          enqueueSync('costHistory', DB.costHistory[idx].id, DB.costHistory[idx], false);
+        }
+      } else {
+        const ch = { id: nextId(DB.costHistory, 'ch'), date, costs: map };
+        DB.costHistory.push(ch);
+        enqueueSync('costHistory', ch.id, ch, false);
+      }
       DB.costHistory.sort((a,b)=>a.date.localeCompare(b.date));
-      enqueueSync('costHistory', ch.id, ch, false);
     }
-    await saveDB(); closeModal(); renderView();
+    await saveDB(); closeModal(); refreshAllOpenPanes();
+    toast(editId ? 'تم حفظ التعديل بنجاح ✓' : 'تم إضافة التحديث بنجاح ✓');
+  }
+  async function deletePriceCost(kind, id) {
+    const isPrice = kind === 'price';
+    const arr = isPrice ? DB.priceHistory : DB.costHistory;
+    const rec = arr.find(x => eqId(x.id, id));
+    if (!rec) return;
+    if (!confirm(`حذف سجل ${isPrice ? 'الأسعار' : 'التكلفة'} بتاريخ ${rec.date}؟`)) return;
+    if (isPrice) {
+      DB.priceHistory = DB.priceHistory.filter(x => !eqId(x.id, id));
+      enqueueSync('priceHistory', rec.id, null, true);
+      if (STATE.taxInv.rows.length) syncTaxPricesFromTable(true);
+    } else {
+      DB.costHistory = DB.costHistory.filter(x => !eqId(x.id, id));
+      enqueueSync('costHistory', rec.id, null, true);
+    }
+    await saveDB(); refreshAllOpenPanes();
+    toast('تم حذف السجل وتحديث الأرباح');
+  }
+  async function applyVerifiedPriceHistory() {
+    if (!confirm('سيتم استبدال جدول سجل الأسعار بالـ 11 صف المظبوطين المستخرجين من فواتيرك الفعلية (2020–2026) وتحديث السحابة.\n\nلن تتأثر أي فاتورة أو تحصيل أو مرتجع أو مخزن. متابعة؟')) return;
+    // Mark all old priceHistory rows deleted in Supabase so all synced devices receive the clean 11 rows!
+    for (const old of (DB.priceHistory || [])) {
+      if (old && old.id && !VERIFIED_PRICE_HISTORY_2020_2026.some(n => eqId(n.id, old.id))) {
+        enqueueSync('priceHistory', old.id, null, true);
+      }
+    }
+    DB.priceHistory = JSON.parse(JSON.stringify(VERIFIED_PRICE_HISTORY_2020_2026));
+    DB.priceHistory.sort((a,b)=>a.date.localeCompare(b.date));
+    for (const row of DB.priceHistory) {
+      enqueueSync('priceHistory', row.id, row, false);
+    }
+    if (STATE.taxInv.rows.length) syncTaxPricesFromTable(true);
+    await saveDB();
+    refreshAllOpenPanes();
+    toast('تم تصحيح تواريخ سجل الأسعار (11 صف) وتحديث الأرباح والسحابة ✓');
   }
 
   // =========================================================================
