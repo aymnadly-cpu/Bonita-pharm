@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="بونيتا فارم" />
   <meta name="description" content="نظام إدارة المبيعات والتحصيلات والمخازن والتكلفة والأرباح لشركة بونيتا فارم" />
-  <title>بونيتا فارم v9 | نظام المبيعات والمرتجعات والأرباح</title>
+  <title>بونيتا فارم v10 | نظام المبيعات والمرتجعات وصافي الأرباح</title>
     <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -1066,6 +1066,82 @@
     }
     return matrix;
   }
+  // Full Real Net Profit Summary (deducts Good Returns margin, Expired/Damaged full loss, Bonus cost, and Expenses)
+  function computeYearNetProfitSummary(year) {
+    const matrix = computeYearProfits(year);
+    const yrPrefix = String(year) + '-';
+    const months = Array.from({ length: 12 }, (_, i) => ({
+      gross: Object.values(matrix[i]).reduce((a, b) => a + b, 0),
+      goodRetProfit: 0,
+      goodRetTotal: 0,
+      expiredLoss: 0,
+      expiredCost: 0,
+      bonusCost: 0,
+      expenses: 0,
+      net: 0
+    }));
+    let yrSales = 0;
+
+    for (const s of DB.sales) {
+      if (!s.date || !s.date.startsWith(yrPrefix)) continue;
+      yrSales += Number(s.total) || 0;
+      const m = parseInt(s.date.slice(5, 7), 10) - 1;
+      if (m < 0 || m > 11) continue;
+      for (const p of DB.products) {
+        const bq = Number((s.bonuses || {})[p.key]) || 0;
+        if (bq > 0) months[m].bonusCost += bq * getLatestCost(p.key, s.date);
+      }
+    }
+
+    for (const r of ensureReturns()) {
+      if (!r.date || !r.date.startsWith(yrPrefix)) continue;
+      const m = parseInt(r.date.slice(5, 7), 10) - 1;
+      if (m < 0 || m > 11) continue;
+      const rTot = Number(r.total) || 0;
+      const rCost = (Number(r.costTotal) > 0)
+        ? Number(r.costTotal)
+        : Object.entries(r.items || {}).reduce((a, [pk, q]) => a + (Number(q) || 0) * getLatestCost(pk, r.date), 0);
+      if (r.condition === 'good') {
+        months[m].goodRetTotal += rTot;
+        // Stock returned intact -> only the previously booked profit margin (total - cost) is reversed!
+        months[m].goodRetProfit += (rTot - rCost);
+      } else {
+        // Expired/damaged -> credited to customer AND destroyed (total loss = reversed margin + cost = full credit value)
+        months[m].expiredCost += rCost;
+        months[m].expiredLoss += (rTot > 0 ? rTot : rCost);
+      }
+    }
+
+    for (const e of DB.expenses) {
+      if (!e.date || !e.date.startsWith(yrPrefix)) continue;
+      const m = parseInt(e.date.slice(5, 7), 10) - 1;
+      if (m >= 0 && m < 12) months[m].expenses += Number(e.amount) || 0;
+    }
+
+    const totals = {
+      yrSales,
+      gross: 0,
+      goodRetTotal: 0,
+      goodRetProfit: 0,
+      expiredLoss: 0,
+      expiredCost: 0,
+      bonusCost: 0,
+      expenses: 0,
+      net: 0
+    };
+    for (const mo of months) {
+      mo.net = mo.gross - mo.goodRetProfit - mo.expiredLoss - mo.bonusCost - mo.expenses;
+      totals.gross += mo.gross;
+      totals.goodRetTotal += mo.goodRetTotal;
+      totals.goodRetProfit += mo.goodRetProfit;
+      totals.expiredLoss += mo.expiredLoss;
+      totals.expiredCost += mo.expiredCost;
+      totals.bonusCost += mo.bonusCost;
+      totals.expenses += mo.expenses;
+      totals.net += mo.net;
+    }
+    return { matrix, months, totals };
+  }
   function ensureMasterData() {
     if (!DB) return;
     if (!Array.isArray(DB.products)) DB.products = [];
@@ -1676,8 +1752,8 @@
     }
     for (const e of DB.expenses) if (e.date.startsWith(yr + '-')) yrExp += Number(e.amount)||0;
 
-    const profMatrix = computeYearProfits(STATE.year);
-    const yrProfit = profMatrix.reduce((sum, row) => sum + Object.values(row).reduce((a,b)=>a+b,0), 0);
+    const netSum = computeYearNetProfitSummary(STATE.year);
+    const yrProfit = netSum.totals.net;
     const invProf = computeInventoryProfit();
 
     const prodBars = DB.products
@@ -1709,9 +1785,9 @@
           <div class="kpi-foot">${totalRetAll > 0 ? `مبيعات − تحصيلات − مرتجعات (${fmt(totalRetAll,0)})` : 'صافي (مبيعات − تحصيلات) كل السنوات'}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label"><span>أرباح ${yr} (تقديرية)</span><span class="kpi-icon">💎</span></div>
-          <div class="kpi-value tabular text-ok">${fmt(yrProfit, 0)}</div>
-          <div class="kpi-foot">أرباح المخزون الحالي: <span class="tabular fw-700">${fmt(invProf.total, 0)}</span></div>
+          <div class="kpi-label"><span>صافي ربح ${yr} الحقيقي</span><span class="kpi-icon">💎</span></div>
+          <div class="kpi-value tabular ${yrProfit>=0?'text-ok':'text-err'}">${fmt(yrProfit, 0)}</div>
+          <div class="kpi-foot">قبل الخصومات: <span class="tabular fw-700">${fmt(netSum.totals.gross, 0)}</span> • المخزون: <span class="tabular fw-700">${fmt(invProf.total, 0)}</span></div>
         </div>
       </div>
 
@@ -2654,12 +2730,78 @@
     const yr = STATE.year;
     let body = '';
     if (STATE.profitTab === 'monthly') {
-      const matrix = computeYearProfits(yr);
+      const { matrix, months, totals: nt } = computeYearNetProfitSummary(yr);
       const colTotals = {}; DB.products.forEach(p => colTotals[p.key] = 0);
       let grand = 0;
+      const netMargin = nt.yrSales > 0 ? ((nt.net / nt.yrSales) * 100).toFixed(1) : '0.0';
       body = `
-        <div class="row-flex between" style="margin-bottom:12px;">
-          <div class="fs-12 muted">المعادلة (مطابقة لـ <code>UpdateProfits</code>): <code>(سعر البيع الساري × ${DB.meta.profitFactor} − التكلفة السارية) × الكمية</code></div>
+        <div class="grid grid-3" style="gap:10px;margin-bottom:14px;">
+          <div class="kpi-card" style="padding:12px 14px;">
+            <div class="kpi-label"><span>أرباح المبيعات (قبل الخصومات)</span><span>📈</span></div>
+            <div class="kpi-value tabular">${fmt(nt.gross, 0)}</div>
+            <div class="kpi-foot">مبيعات ${yr}: <span class="tabular fw-700">${fmt(nt.yrSales, 0)} ج.م</span></div>
+          </div>
+          <div class="kpi-card" style="padding:12px 14px;border-color:rgba(220,38,38,0.28);">
+            <div class="kpi-label"><span>إجمالي الخصومات (بونص + مرتجع + هالك + مصروفات)</span><span>➖</span></div>
+            <div class="kpi-value tabular text-err">−${fmt(nt.goodRetProfit + nt.expiredLoss + nt.bonusCost + nt.expenses, 0)}</div>
+            <div class="kpi-foot">بونص: ${fmt(nt.bonusCost,0)} • سليم: ${fmt(nt.goodRetProfit,0)} • هالك: ${fmt(nt.expiredLoss,0)} • مصروف: ${fmt(nt.expenses,0)}</div>
+          </div>
+          <div class="kpi-card" style="padding:12px 14px;border-color:${nt.net>=0?'rgba(5,150,105,0.45)':'rgba(220,38,38,0.45)'};background:${nt.net>=0?'rgba(16,185,129,0.06)':'rgba(220,38,38,0.06)'};">
+            <div class="kpi-label"><span class="fw-700">صافي الربح النهائي الحقيقي (${yr})</span><span>💎</span></div>
+            <div class="kpi-value tabular ${nt.net>=0?'text-ok':'text-err'}">${fmt(nt.net, 0)}</div>
+            <div class="kpi-foot">هامش صافي الربح: <strong class="tabular">${netMargin}%</strong> من المبيعات</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;padding:12px;background:var(--secondary,rgba(15,118,110,0.04));">
+          <div class="row-flex between" style="margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+            <h4 class="card-title" style="margin:0;">تسوية صافي الربح الشهري (${yr}) — بعد خصم البونص والمرتجع والهالك والمصروفات</h4>
+            <span class="fs-12 muted">المرتجع السليم يُخصم ربحه فقط (لعودة البضاعة للمخزن) • الهالك يُخصم كامل قيمته المخصومة للعميل (ربح + تكلفة)</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>الشهر</th>
+                  <th>أرباح المبيعات</th>
+                  <th>− ربح المرتجع السليم</th>
+                  <th>− خسارة الهالك / الإكسباير</th>
+                  <th>− تكلفة البونص</th>
+                  <th>− المصروفات</th>
+                  <th>صافي الربح النهائي</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${MONTHS_AR.map((mn, i) => {
+                  const mo = months[i];
+                  return `<tr>
+                    <td class="fw-700">${mn}</td>
+                    <td class="num-cell ${mo.gross===0?'muted':''}">${fmt(mo.gross,0)}</td>
+                    <td class="num-cell ${mo.goodRetProfit>0?'text-warn':'muted'}">${mo.goodRetProfit>0?'−'+fmt(mo.goodRetProfit,0):'0'}</td>
+                    <td class="num-cell ${mo.expiredLoss>0?'text-err':'muted'}">${mo.expiredLoss>0?'−'+fmt(mo.expiredLoss,0):'0'}</td>
+                    <td class="num-cell ${mo.bonusCost>0?'text-warn':'muted'}">${mo.bonusCost>0?'−'+fmt(mo.bonusCost,0):'0'}</td>
+                    <td class="num-cell ${mo.expenses>0?'text-err':'muted'}">${mo.expenses>0?'−'+fmt(mo.expenses,0):'0'}</td>
+                    <td class="num-cell fw-800 ${mo.net>0?'text-ok':(mo.net<0?'text-err':'muted')}">${fmt(mo.net,0)}</td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td>الإجمالي (${yr})</td>
+                  <td class="num-cell">${fmt(nt.gross,0)}</td>
+                  <td class="num-cell text-warn">${nt.goodRetProfit>0?'−'+fmt(nt.goodRetProfit,0):'0'}</td>
+                  <td class="num-cell text-err">${nt.expiredLoss>0?'−'+fmt(nt.expiredLoss,0):'0'}</td>
+                  <td class="num-cell text-warn">${nt.bonusCost>0?'−'+fmt(nt.bonusCost,0):'0'}</td>
+                  <td class="num-cell text-err">${nt.expenses>0?'−'+fmt(nt.expenses,0):'0'}</td>
+                  <td class="num-cell ${nt.net>=0?'text-ok':'text-err'}">${fmt(nt.net,0)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+
+        <div class="row-flex between" style="margin-bottom:10px;flex-wrap:wrap;gap:6px;">
+          <div class="fs-12 muted">تفصيل أرباح المبيعات حسب الصنف (مطابق لـ <code>UpdateProfits</code> قبل الخصومات): <code>(السعر الساري × ${DB.meta.profitFactor} − التكلفة السارية) × الكمية</code></div>
           <label class="row-flex fs-12 fw-700" style="gap:6px;">
             معامل الصافي:
             <input type="number" step="0.01" min="0.1" max="1" value="${DB.meta.profitFactor}" style="width:74px;padding:4px 6px;" onchange="updateProfitFactor(this.value)" />
@@ -2743,7 +2885,7 @@
     return `
       <div class="card">
         <div class="tabs">
-          <button class="tab-btn ${STATE.profitTab==='monthly'?'active':''}" onclick="STATE.profitTab='monthly';renderView()">أرباح ${yr} الشهرية</button>
+          <button class="tab-btn ${STATE.profitTab==='monthly'?'active':''}" onclick="STATE.profitTab='monthly';renderView()">أرباح ${yr} وصافي الربح</button>
           <button class="tab-btn ${STATE.profitTab==='prices'?'active':''}" onclick="STATE.profitTab='prices';renderView()">سجل الأسعار</button>
           <button class="tab-btn ${STATE.profitTab==='costs'?'active':''}" onclick="STATE.profitTab='costs';renderView()">سجل التكلفة</button>
           <button class="btn btn-wa btn-sm no-print" style="margin-right:auto;align-self:center;" onclick="openWaPdfModal('page','profits')">📄 واتساب PDF</button>
@@ -5149,24 +5291,32 @@
     // -- Profits (monthly / prices / costs) --
     if (page === 'profits') {
       if (STATE.profitTab === 'monthly') {
-        const mat = computeYearProfits(yr);
-        const colT = {}; DB.products.forEach(p=>colT[p.key]=0);
-        let grand = 0;
+        const { months, totals: nt } = computeYearNetProfitSummary(yr);
         const rows = MONTHS_AR.map((mn, i) => {
-          let rs = 0;
-          const cells = DB.products.map(p => { const v = mat[i][p.key]; rs+=v; colT[p.key]+=v; return fmt(v,0); });
-          grand += rs;
-          return [mn, ...cells, fmt(rs,0)];
+          const mo = months[i];
+          return [mn, fmt(mo.gross,0), mo.goodRetProfit>0?'-'+fmt(mo.goodRetProfit,0):'0', mo.expiredLoss>0?'-'+fmt(mo.expiredLoss,0):'0', mo.bonusCost>0?'-'+fmt(mo.bonusCost,0):'0', mo.expenses>0?'-'+fmt(mo.expenses,0):'0', fmt(mo.net,0)];
         });
-        rows.push(['الإجمالي', ...DB.products.map(p=>fmt(colT[p.key],0)), fmt(grand,0)]);
+        rows.push(['الإجمالي', fmt(nt.gross,0), nt.goodRetProfit>0?'-'+fmt(nt.goodRetProfit,0):'0', nt.expiredLoss>0?'-'+fmt(nt.expiredLoss,0):'0', nt.bonusCost>0?'-'+fmt(nt.bonusCost,0):'0', nt.expenses>0?'-'+fmt(nt.expenses,0):'0', fmt(nt.net,0)]);
         return {
-          fileName: `Bonita-Profits-${yr}.pdf`, phone: '', landscape: true,
-          title: `تقرير الأرباح الشهرية (${yr})`, docNoLabel: 'معامل الصافي', docNo: String(DB.meta.profitFactor),
-          subtitle: `إجمالي أرباح ${yr}: ${fmt(grand,0)} ج.م`, date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
-          textFallback: () => `*أرباح بونيتا فارم (${yr})*\nالإجمالي: *${fmt(grand,0)} ج.م*`,
-          columns: equalCols([{ label: 'الشهر', w: 12, align: 'right' }, ...DB.products.map(p=>({ label: p.name, w: 9, dir: 'ltr' })), { label: 'الإجمالي', w: 10, dir: 'ltr' }]),
+          fileName: `Bonita-Net-Profits-${yr}.pdf`, phone: '', landscape: true,
+          title: `تقرير صافي الربح الشهري الحقيقي (${yr})`, docNoLabel: 'معامل الصافي', docNo: String(DB.meta.profitFactor),
+          subtitle: `أرباح المبيعات: ${fmt(nt.gross,0)} | صافي الربح النهائي: ${fmt(nt.net,0)} ج.م`, date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
+          textFallback: () => `*صافي أرباح بونيتا فارم (${yr})*\nأرباح المبيعات: ${fmt(nt.gross,0)} ج.م\n− ربح المرتجع السليم: ${fmt(nt.goodRetProfit,0)}\n− خسارة الهالك/الإكسباير: ${fmt(nt.expiredLoss,0)}\n− تكلفة البونص: ${fmt(nt.bonusCost,0)}\n− المصروفات: ${fmt(nt.expenses,0)}\n*صافي الربح النهائي: ${fmt(nt.net,0)} ج.م*`,
+          columns: equalCols([
+            { label: 'الشهر', w: 12, align: 'right' },
+            { label: 'أرباح المبيعات', w: 15, dir: 'ltr' },
+            { label: 'مرتجع سليم', w: 14, dir: 'ltr' },
+            { label: 'هالك/إكسباير', w: 15, dir: 'ltr' },
+            { label: 'تكلفة البونص', w: 14, dir: 'ltr' },
+            { label: 'المصروفات', w: 14, dir: 'ltr' },
+            { label: 'صافي الربح', w: 16, dir: 'ltr' }
+          ]),
           rows,
-          summary: [{ label: `إجمالي أرباح ${yr} (ج.م)`, value: fmt(grand,0), color: '#0f766e' }]
+          summary: [
+            { label: 'أرباح المبيعات', value: fmt(nt.gross,0), color: '#334155' },
+            { label: 'إجمالي الخصومات', value: '-' + fmt(nt.goodRetProfit + nt.expiredLoss + nt.bonusCost + nt.expenses, 0), color: '#dc2626' },
+            { label: `صافي الربح النهائي (${yr})`, value: fmt(nt.net,0), color: nt.net>=0 ? '#059669' : '#dc2626' }
+          ]
         };
       }
       const isP = STATE.profitTab === 'prices';
