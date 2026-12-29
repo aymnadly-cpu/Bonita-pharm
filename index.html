@@ -919,6 +919,7 @@
     { key: 'other_reps_regions', label: 'رؤية باقي المناديب والمناطق والمصروفات والتقارير العامة' },
     { key: 'opening_balances', label: 'أرصدة بداية المدة' },
     { key: 'whatsapp_export', label: 'تصدير / مشاركة التقارير والفواتير PDF على واتساب' },
+    { key: 'office_print', label: 'الطباعة عن بُعد على طابعة المكتب (من الشارع)' },
   ];
   const ADMIN_PERMS = Object.fromEntries(PERM_DEFS.map(p => [p.key, p.key !== 'own_sales_only']));
   const DEFAULT_REP_PERMS = {
@@ -926,14 +927,14 @@
     edit_discount: false, edit_delete_invoices: false,
     returns_access: false, inventory_view: false, inventory_edit: false,
     product_movement: false, rep_reports: false, costs_profits: false,
-    other_reps_regions: false, opening_balances: false, whatsapp_export: true
+    other_reps_regions: false, opening_balances: false, whatsapp_export: true, office_print: false
   };
   const DEFAULT_WAREHOUSE_PERMS = {
     sales: false, collections: false, own_sales_only: false,
     edit_discount: false, edit_delete_invoices: false,
     returns_access: true, inventory_view: true, inventory_edit: true,
     product_movement: true, rep_reports: false, costs_profits: false,
-    other_reps_regions: false, opening_balances: false, whatsapp_export: true
+    other_reps_regions: false, opening_balances: false, whatsapp_export: true, office_print: true
   };
   let USER_PROFILE = null; // null = local offline mode or owner before profile table exists
   let RT_WS = null, RT_HB = null, RT_REF = 1;
@@ -1860,6 +1861,7 @@
     renderTabBar();
   }
   function refreshAllOpenPanes() {
+    if (!DB) return;
     for (const t of TABS) {
       const p = document.getElementById('mainContent')?.querySelector(`[data-win="${t.id}"]`);
       if (p) renderViewForPane(t.view, p);
@@ -3952,6 +3954,10 @@
       <div class="grid grid-2" style="gap:8px;">
         <button class="btn btn-wa btn-sm" onclick="STATE.invPrintMode='tax';closeModal();openWaPdfModal('tax')">📲 PDF ضريبي للواتساب</button>
         <button class="btn btn-wa btn-sm" onclick="STATE.invPrintMode='simple';closeModal();openWaPdfModal('tax')">📲 PDF بيان للواتساب</button>
+        ${can('office_print') ? `
+        <button class="btn btn-sm" style="border-color:#0284c7;color:#0284c7;" onclick="STATE.invPrintMode='tax';closeModal();quickPrintDocAtOffice('tax')">🏢 طابعة المكتب (ضريبي)</button>
+        <button class="btn btn-sm" style="border-color:#0284c7;color:#0284c7;" onclick="STATE.invPrintMode='simple';closeModal();quickPrintDocAtOffice('tax')">🏢 طابعة المكتب (بيان)</button>
+        ` : ''}
       </div>
     `, `<button class="btn" onclick="closeModal()">إلغاء</button>`, true);
   }
@@ -4211,9 +4217,14 @@
         const parsed = JSON.parse(reader.result);
         if (!parsed.sales || !parsed.products) throw new Error('bad format');
         DB = parsed;
+        ensureReturns();
+        ensureOpeningBalances();
+        ensureRecordIds();
+        ensureMasterData();
+        refreshDatalists();
         await saveDB();
-        renderView();
-        toast('تمت استعادة النسخة الاحتياطية بنجاح!');
+        refreshAllOpenPanes();
+        toast(`تمت استعادة النسخة (${DB.sales.length} فاتورة، ${DB.collections.length} تحصيل) — اضغط «رفع كل البيانات للسحابة» من المزامنة السحابية!`);
       } catch (e) { toast('ملف غير صالح'); }
     };
     reader.readAsText(file);
@@ -5971,6 +5982,25 @@
           <button class="btn" onclick="downloadActiveDocPNG()">🖼️ تحميل صورة الصفحة 1</button>
           <button class="btn" onclick="sendActiveDocAsText()">💬 إرسال كنص سريع</button>
         </div>
+        ${can('office_print') ? `
+        <div style="padding:11px 12px;border-radius:10px;background:rgba(2,132,199,0.08);border:1px solid rgba(2,132,199,0.28);">
+          <div class="row-flex between" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <span class="fw-700" style="font-size:13px;color:#0284c7;">🏢 الطباعة عن بُعد على طابعة المكتب</span>
+            <label class="row-flex fs-12" style="gap:6px;">
+              النسخ:
+              <select id="office_print_copies" style="width:62px;padding:3px 6px;">
+                <option value="1" selected>1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </label>
+          </div>
+          <div class="row-flex" style="gap:8px;">
+            <button id="officePrintBtn" class="btn btn-primary" style="flex:1;background:#0284c7;border-color:#0284c7;" onclick="printActiveDocAtOffice()">🖨️ اطبع في المكتب الآن</button>
+            <button class="btn btn-sm" onclick="openOfficePrintQueueModal()">📋 سجل الطباعة</button>
+          </div>
+          <div class="fs-12 muted" style="margin-top:6px;">يُرسل المستند لطابعة المكتب أوتوماتيك (بشرط كمبيوتر المكتب والطابعة شغالين ومتصلين بالنت).</div>
+        </div>` : ''}
         <div class="fs-12 muted" style="text-align:center;">
           يدعم الصفحات المتعددة تلقائياً + عربي RTL + بدون نت — جاهز للطباعة فوراً عند المستلم.
         </div>
@@ -7163,7 +7193,11 @@
         setGateError(msg);
         return;
       }
-      await syncNow({ silent: true, fullPull: !(DB.sales && DB.sales.length) });
+      await loadDB();
+      if (!DB) DB = expandSeed(SEED);
+      ensureRecordIds();
+      ensureMasterData();
+      await syncNow({ silent: true, fullPull: !(DB && DB.sales && DB.sales.length) });
       ensureRecordIds();
       ensureMasterData();
       refreshDatalists();
@@ -7177,6 +7211,137 @@
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '🔓 دخول إلى النظام'; }
     }
+  }
+
+  // =========================================================================
+  // 16. REMOTE OFFICE PRINTING ENGINE (Supabase print_jobs queue -> Windows Agent)
+  // =========================================================================
+  async function blobToBase64(blob) {
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  async function quickPrintDocAtOffice(kind, ref = '') {
+    const doc = buildDocModel(kind, ref);
+    if (!doc) { toast('لا توجد بيانات للطباعة'); return; }
+    _ACTIVE_WA_DOC = doc;
+    await printActiveDocAtOffice(1);
+  }
+
+  async function printActiveDocAtOffice(copiesOverride = null) {
+    if (!can('office_print')) { toast('غير مصرح لك بالطباعة على طابعة المكتب'); return; }
+    if (!_ACTIVE_WA_DOC) { toast('لا يوجد مستند جاهز للطباعة'); return; }
+    if (!isCloudAuthed()) { toast('يجب تسجيل الدخول للمزامنة السحابية أولاً للطباعة في المكتب'); return; }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) { toast('لا يوجد اتصال بالإنترنت حالياً لإرسال أمر الطباعة'); return; }
+
+    const doc = _ACTIVE_WA_DOC;
+    const copies = copiesOverride || parseInt(document.getElementById('office_print_copies')?.value || '1', 10) || 1;
+    const btn = document.getElementById('officePrintBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'جاري إرسال PDF للمكتب...'; }
+
+    try {
+      const pdfBlob = docToPdfBlob(doc);
+      const pdfB64 = await blobToBase64(pdfBlob);
+      const token = await ensureValidToken();
+      const url = cleanUrl(SYNC.cfg.url);
+      const payload = {
+        doc_title: `${doc.title}${doc.customer ? ' — ' + doc.customer : ''}`,
+        file_name: doc.fileName || `Bonita-${Date.now()}.pdf`,
+        pdf_base64: pdfB64,
+        copies: Math.max(1, Math.min(5, copies)),
+        orientation: doc.landscape ? 'landscape' : 'portrait',
+        status: 'pending',
+        requested_by: (SYNC.session && SYNC.session.email) || '',
+        error_msg: ''
+      };
+      const resp = await fetch(`${url}/rest/v1/print_jobs`, {
+        method: 'POST',
+        headers: {
+          'apikey': SYNC.cfg.anonKey.trim(),
+          'Authorization': 'Bearer ' + token,
+          'Content-Type': 'application/json',
+          'Prefer': 'return=representation'
+        },
+        body: JSON.stringify(payload)
+      });
+      if (!resp.ok) {
+        const errTxt = await resp.text();
+        throw new Error(`تأكد من تشغيل supabase_setup.sql (v13) في Supabase (${resp.status}): ${errTxt.slice(0,100)}`);
+      }
+      toast('تم إرسال المستند إلى طابعة المكتب ✓ — سيُطبع خلال ثوانٍ!');
+    } catch (e) {
+      toast('فشل إرسال الطباعة: ' + (e.message || e));
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🖨️ اطبع في المكتب الآن'; }
+    }
+  }
+
+  async function openOfficePrintQueueModal() {
+    if (!isCloudAuthed()) { toast('سجّل دخولك أولاً لعرض سجل طابعة المكتب'); return; }
+    openModal('🖨️ سجل طابعة المكتب (آخر 20 أمر طباعة)', `<div class="empty-state">جاري تحميل الأوامر...</div>`, `<button class="btn" onclick="openOfficePrintQueueModal()">↻ تحديث</button><button class="btn" onclick="closeModal()">إغلاق</button>`);
+    try {
+      const token = await ensureValidToken();
+      const url = cleanUrl(SYNC.cfg.url);
+      const resp = await fetch(`${url}/rest/v1/print_jobs?select=id,doc_title,file_name,copies,orientation,status,requested_by,error_msg,created_at,printed_at&order=created_at.desc&limit=20`, {
+        headers: { 'apikey': SYNC.cfg.anonKey.trim(), 'Authorization': 'Bearer ' + token }
+      });
+      if (!resp.ok) throw new Error('تأكد من تشغيل ملف supabase_setup.sql (v13) في Supabase أولاً');
+      const jobs = await resp.json();
+      const statusBadge = s => {
+        if (s === 'printed') return '<span class="badge badge-ok">✅ تمت الطباعة</span>';
+        if (s === 'printing') return '<span class="badge badge-primary">🖨️ جاري الطباعة</span>';
+        if (s === 'failed') return '<span class="badge badge-err">❌ فشل</span>';
+        return '<span class="badge badge-warn">⏳ في الانتظار</span>';
+      };
+      const html = jobs.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>المستند</th><th>النسخ</th><th>الحالة</th><th>الوقت</th><th></th></tr></thead>
+        <tbody>
+          ${jobs.map(j => `<tr>
+            <td><div class="fw-700">${esc(j.doc_title)}</div><div class="fs-12 muted">${esc(j.requested_by||'')}${j.error_msg ? ` • <span class="text-err">${esc(j.error_msg)}</span>` : ''}</div></td>
+            <td class="num-cell">${j.copies||1}</td>
+            <td>${statusBadge(j.status)}</td>
+            <td class="fs-12 muted ltr">${j.created_at ? new Date(j.created_at).toLocaleString('ar-EG',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '—'}</td>
+            <td style="white-space:nowrap;">
+              ${j.status==='failed' ? `<button class="btn btn-sm" onclick="retryPrintJob('${esc(j.id)}')">↻ إعادة</button>` : ''}
+              ${isAdminUser() ? `<button class="btn btn-sm btn-danger" onclick="deletePrintJob('${esc(j.id)}')">حذف</button>` : ''}
+            </td>
+          </tr>`).join('')}
+        </tbody>
+      </table></div>` : `<div class="empty-state">لا توجد أوامر طباعة حتى الآن.<br/><span class="fs-12 muted">اضغط زر «🖨️ اطبع في المكتب» داخل أي فاتورة أو تقرير لإرسالها مباشرة لطابعة المكتب.</span></div>`;
+      openModal('🖨️ سجل طابعة المكتب (آخر 20 أمر طباعة)', html, `<button class="btn btn-primary btn-sm" onclick="openOfficePrintQueueModal()">↻ تحديث الحالة</button><button class="btn" onclick="closeModal()">إغلاق</button>`);
+    } catch (e) {
+      openModal('🖨️ سجل طابعة المكتب', `<div class="empty-state text-err">${esc(e.message || 'تعذر تحميل سجل الطباعة')}</div>`, `<button class="btn" onclick="closeModal()">إغلاق</button>`, true);
+    }
+  }
+
+  async function retryPrintJob(id) {
+    try {
+      const token = await ensureValidToken();
+      await fetch(`${cleanUrl(SYNC.cfg.url)}/rest/v1/print_jobs?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'apikey': SYNC.cfg.anonKey.trim(), 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'pending', error_msg: '' })
+      });
+      toast('تمت إعادة أمر الطباعة للطابور ✓');
+      openOfficePrintQueueModal();
+    } catch (e) { toast('تعذر الإعادة: ' + e.message); }
+  }
+
+  async function deletePrintJob(id) {
+    try {
+      const token = await ensureValidToken();
+      await fetch(`${cleanUrl(SYNC.cfg.url)}/rest/v1/print_jobs?id=eq.${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'apikey': SYNC.cfg.anonKey.trim(), 'Authorization': 'Bearer ' + token }
+      });
+      openOfficePrintQueueModal();
+    } catch (e) { toast('تعذر الحذف: ' + e.message); }
   }
 
   // ---------- Theme toggle (Standalone PWA) ----------
@@ -7211,12 +7376,14 @@
   const SYNC_META_KEY = 'bp_sync_meta_v1';
 
   const SUPABASE_SQL = `-- =========================================================================
--- Bonita Pharm ERP PWA v11 - Supabase Setup SQL (Hardened 3-Role Permissions)
--- آمن 100% للتشغيل على قاعدة بياناتك الحالية (لا يحذف أي بيانات سابقة)
+-- Bonita Pharm ERP PWA v13 — Complete Clean Supabase Setup SQL
+-- آمن 100% لمشروع Supabase جديد تماماً أو مشروعك الحالي (لا يحذف أي بيانات)
 -- Run once in: Supabase Dashboard -> SQL Editor -> New Query -> Run
 -- =========================================================================
 
--- 1. Core synced records table (existing data preserved)
+create extension if not exists pgcrypto;
+
+-- 1. Core synced records table
 create table if not exists public.bp_records (
   collection text not null,
   record_id  text not null,
@@ -7225,9 +7392,7 @@ create table if not exists public.bp_records (
   deleted    boolean not null default false,
   primary key (collection, record_id)
 );
-
-create index if not exists idx_bp_records_updated
-  on public.bp_records (updated_at);
+create index if not exists idx_bp_records_updated on public.bp_records (updated_at);
 
 -- 2. Opening Balances table (أرصدة بداية المدة)
 create table if not exists public.opening_balances (
@@ -7239,11 +7404,9 @@ create table if not exists public.opening_balances (
   notes       text not null default '',
   updated_at  timestamptz not null default now()
 );
+create index if not exists idx_opening_balances_kind on public.opening_balances (kind);
 
-create index if not exists idx_opening_balances_kind
-  on public.opening_balances (kind);
-
--- 3. Sales Returns & Expired/Damaged Goods table (مرتجعات المبيعات والهالك / الإكسباير)
+-- 3. Sales Returns & Expired/Damaged Goods table (مرتجعات المبيعات والهالك)
 create table if not exists public.sales_returns (
   id            text primary key,
   return_date   date not null default current_date,
@@ -7264,11 +7427,26 @@ create table if not exists public.sales_returns (
   notes         text not null default '',
   updated_at    timestamptz not null default now()
 );
-
 create index if not exists idx_sales_returns_date on public.sales_returns (return_date desc);
 create index if not exists idx_sales_returns_customer on public.sales_returns (customer);
 
--- 4. User profiles & dynamic real-time permissions (14 toggles + optional rep_gov)
+-- 4. Remote Office Print Queue table (طابور طباعة المكتب عن بُعد)
+create table if not exists public.print_jobs (
+  id           uuid primary key default gen_random_uuid(),
+  doc_title    text not null,
+  file_name    text not null,
+  pdf_base64   text not null,
+  copies       int not null default 1,
+  orientation  text not null default 'portrait',
+  status       text not null default 'pending' check (status in ('pending','printing','printed','failed')),
+  requested_by text not null default '',
+  error_msg    text not null default '',
+  created_at   timestamptz not null default now(),
+  printed_at   timestamptz
+);
+create index if not exists idx_print_jobs_status_created on public.print_jobs (status, created_at asc);
+
+-- 5. User Profiles & Dynamic Real-Time Permissions (15 toggles)
 create table if not exists public.user_profiles (
   id           uuid primary key references auth.users(id) on delete cascade,
   email        text unique not null,
@@ -7292,17 +7470,16 @@ create table if not exists public.user_profiles (
     "costs_profits": false,
     "other_reps_regions": false,
     "opening_balances": false,
-    "whatsapp_export": true
+    "whatsapp_export": true,
+    "office_print": false
   }'::jsonb,
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
-
--- Safe column upgrade if user_profiles already existed from v7
 alter table public.user_profiles add column if not exists rep_gov text not null default '';
 create index if not exists idx_user_profiles_email on public.user_profiles (email);
 
--- 5. AUTO-TRIGGER: every new user added in Supabase Auth automatically appears in user_profiles!
+-- 6. Auto-Trigger: any new user created in Supabase Auth automatically appears in user_profiles!
 create or replace function public.bp_handle_new_auth_user()
 returns trigger
 language plpgsql
@@ -7322,13 +7499,13 @@ create trigger on_bp_auth_user_created
   after insert on auth.users
   for each row execute function public.bp_handle_new_auth_user();
 
--- Backfill any existing auth.users missing from user_profiles
+-- Backfill any existing auth.users rows
 insert into public.user_profiles (id, email, display_name, role, is_active, is_deleted)
 select u.id, u.email, split_part(u.email, '@', 1), 'rep', true, false
 from auth.users u
 on conflict (id) do nothing;
 
--- Promote owner account to ADMIN with 100% permissions
+-- Promote owner account (change email if you use a different one!) to ADMIN with ALL 15 permissions
 insert into public.user_profiles (id, email, display_name, role, is_active, is_deleted, permissions)
 select
   u.id, u.email, 'المدير العام', 'admin', true, false,
@@ -7346,7 +7523,8 @@ select
     "costs_profits": true,
     "other_reps_regions": true,
     "opening_balances": true,
-    "whatsapp_export": true
+    "whatsapp_export": true,
+    "office_print": true
   }'::jsonb
 from auth.users u
 where u.email = 'aymn.adly@gmail.com'
@@ -7356,7 +7534,7 @@ on conflict (id) do update
       is_deleted = false,
       permissions = excluded.permissions;
 
--- 6. Security helper functions (security definer avoids RLS recursion)
+-- 7. Security helper functions (security definer avoids RLS recursion)
 create or replace function public.bp_is_active_user()
 returns boolean
 language sql
@@ -7388,11 +7566,12 @@ as $$
   );
 $$;
 
--- 7. Explicit privileges & hardened RLS policies (prevents self-promotion to admin!)
+-- 8. Explicit privileges & hardened RLS policies (required in Supabase 2026+)
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on public.bp_records to authenticated;
 grant select, insert, update, delete on public.opening_balances to authenticated;
 grant select, insert, update, delete on public.sales_returns to authenticated;
+grant select, insert, update, delete on public.print_jobs to authenticated;
 grant select, insert, update, delete on public.user_profiles to authenticated;
 grant execute on function public.bp_is_active_user() to authenticated;
 grant execute on function public.bp_is_admin() to authenticated;
@@ -7400,6 +7579,7 @@ grant execute on function public.bp_is_admin() to authenticated;
 alter table public.bp_records enable row level security;
 alter table public.opening_balances enable row level security;
 alter table public.sales_returns enable row level security;
+alter table public.print_jobs enable row level security;
 alter table public.user_profiles enable row level security;
 
 drop policy if exists "bp_authenticated_all" on public.bp_records;
@@ -7424,7 +7604,12 @@ create policy "returns_active_access" on public.sales_returns
   using (public.bp_is_active_user())
   with check (public.bp_is_active_user());
 
--- user_profiles: own read; ADMIN-ONLY insert/update/delete (no self-admin escalation!)
+drop policy if exists "print_jobs_active_access" on public.print_jobs;
+create policy "print_jobs_active_access" on public.print_jobs
+  for all to authenticated
+  using (public.bp_is_active_user())
+  with check (public.bp_is_active_user());
+
 drop policy if exists "profiles_read_own_or_admin" on public.user_profiles;
 create policy "profiles_read_own_or_admin" on public.user_profiles
   for select to authenticated
@@ -7446,13 +7631,16 @@ create policy "profiles_admin_delete" on public.user_profiles
   for delete to authenticated
   using (public.bp_is_admin());
 
--- 8. Enable Supabase Realtime on user_profiles (instant live sync!)
+-- 9. Enable Supabase Realtime on user_profiles and print_jobs
 do $$
 begin
   alter publication supabase_realtime add table public.user_profiles;
-exception
-  when duplicate_object then null;
-  when undefined_object then null;
+exception when duplicate_object then null; when undefined_object then null;
+end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.print_jobs;
+exception when duplicate_object then null; when undefined_object then null;
 end $$;
 `;
 
@@ -7888,6 +8076,7 @@ end $$;
               <button class="btn btn-primary" onclick="syncNow().then(()=>renderView())">🔄 مزامنة الآن</button>
               <button class="btn" onclick="pushAllToCloud()">⬆️ رفع كل البيانات للسحابة</button>
               <button class="btn" onclick="pullAllFromCloud()">⬇️ سحب كامل من السحابة</button>
+              ${can('office_print') ? `<button class="btn" style="border-color:#0284c7;color:#0284c7;" onclick="openOfficePrintQueueModal()">🖨️ سجل طابعة المكتب</button>` : ''}
             </div>
             <div class="fs-12 muted" style="margin-top:8px;">
               • <strong>أول جهاز (الكمبيوتر):</strong> اضغط «رفع كل البيانات للسحابة» مرة واحدة.<br/>
