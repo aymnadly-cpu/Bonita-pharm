@@ -658,14 +658,29 @@
       .invoice-paper.mode-simple .tax-only { display: none !important; }
     }
 
+    /* Print-only clean header (Logo + Phone ONLY, NO CR/TaxID) */
+    .print-only-header { display: none; }
+
     /* Print */
     @media print {
-      body { background: #fff !important; color: #000 !important; }
+      html, body, .app, .main, #mainContent, .win-pane.active, .content {
+        background: #fff !important; color: #000 !important;
+        overflow: visible !important; height: auto !important; max-height: none !important;
+      }
       .sidebar, .topbar, .bottom-nav, .no-print, .modal-backdrop, .toast { display: none !important; }
+      .print-only-header {
+        display: flex !important; align-items: center; justify-content: space-between;
+        border-bottom: 3px solid #0f766e; padding-bottom: 10px; margin-bottom: 14px; gap: 12px;
+      }
       .content { padding: 0 !important; max-width: 100% !important; }
       .invoice-paper { border: none !important; box-shadow: none !important; padding: 0 !important; max-width: 100% !important; }
-      .card { border: none !important; box-shadow: none !important; padding: 0 !important; }
-      .table-wrap { border: none !important; overflow: visible !important; }
+      .card { border: none !important; box-shadow: none !important; padding: 4px 0 !important; break-inside: auto; }
+      .grid-4 { display: grid !important; grid-template-columns: repeat(4, 1fr) !important; gap: 8px !important; break-inside: avoid; page-break-inside: avoid; }
+      .grid-3 { display: grid !important; grid-template-columns: repeat(3, 1fr) !important; gap: 8px !important; break-inside: avoid; page-break-inside: avoid; }
+      .grid-2 { display: grid !important; grid-template-columns: repeat(2, 1fr) !important; gap: 10px !important; }
+      .kpi-card { break-inside: avoid; page-break-inside: avoid; border: 1px solid #cbd5e1 !important; padding: 8px 10px !important; }
+      .table-wrap { border: none !important; overflow: visible !important; max-height: none !important; }
+      tr { break-inside: avoid; page-break-inside: avoid; }
       .invoice-paper input { border: none !important; background: transparent !important; padding: 0 !important; }
     }
 
@@ -2623,6 +2638,16 @@
       const periodLbl = mFilter ? `${MONTHS_AR[parseInt(mFilter,10)-1]} ${STATE.year}` : (STATE.stmtAllYears ? 'كل الفترات' : `سنة ${STATE.year}`);
       const custMeta = DB.customers.find(c => c.name === selected);
       body = `
+        <div class="print-only-header">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <img src="${COMPANY_LOGO_DATA_URL}" alt="Bonita Pharm" style="height:56px;width:auto;object-fit:contain;" />
+            <div>
+              <div style="font-size:17px;font-weight:800;color:#0f766e;">كشف حساب عميل: ${esc(selected)}</div>
+              <div style="font-size:12px;color:#475569;">الفترة: ${esc(periodLbl)} • تاريخ الطباعة: ${todayStr()}</div>
+            </div>
+          </div>
+          <div style="text-align:left;font-size:13px;font-weight:700;color:#0f172a;">ت: <span class="ltr">${esc(DB.meta.phone)}</span></div>
+        </div>
         <div class="grid grid-3" style="margin-top:14px;">
           <div class="kpi-card">
             <div class="kpi-label">مبيعات (${esc(periodLbl)})</div>
@@ -3469,9 +3494,11 @@
   // =========================================================================
   // 9. MONTHLY REPORTS
   // =========================================================================
-  function getCenterComprehensiveReport(city, yr) {
+  function getCenterComprehensiveReport(city, yr, monthFilter = '') {
     const cityNorm = String(city || '').trim();
-    const yrPrefix = String(yr) + '-';
+    const mNorm = String(monthFilter || '').trim();
+    const yrPrefix = String(yr) + '-' + (mNorm ? mNorm + '-' : '');
+    const periodLabel = mNorm ? `${MONTHS_AR[parseInt(mNorm,10)-1] || mNorm} ${yr}` : String(yr);
     const custMap = new Map();
     const ensure = (name) => {
       const n = String(name || '').trim() || 'غير محدد';
@@ -3533,7 +3560,7 @@
       return t;
     }, { yrSales:0, yrCols:0, allSales:0, allCols:0, balance:0, salesCountYr:0, colsCountYr:0, mSales:Array(12).fill(0), mCols:Array(12).fill(0) });
 
-    return { city: cityNorm, gov: DB.cityMap[cityNorm] || '', rows, totals };
+    return { city: cityNorm, gov: DB.cityMap[cityNorm] || '', rows, totals, monthFilter: mNorm, periodLabel };
   }
 
   function viewReports() {
@@ -3596,9 +3623,12 @@
       const govFilter = isCenter ? (STATE.reportCityGov || '') : '';
       const cityOptions = DB.cities.filter(c => !govFilter || DB.cityMap[c] === govFilter);
       const cityFilter = isCenter ? (STATE.reportCity || '') : '';
+      const mSel = (isCenter || isReg) ? (STATE.reportMonth || '') : '';
+      const mIdx = mSel ? (parseInt(mSel, 10) - 1) : -1;
+      const pLbl = mSel ? `${MONTHS_AR[mIdx]} ${yr}` : String(yr);
 
       if (isCenter && cityFilter) {
-        const rep = getCenterComprehensiveReport(cityFilter, yr);
+        const rep = getCenterComprehensiveReport(cityFilter, yr, mSel);
         const colPct = rep.totals.yrSales > 0 ? ((rep.totals.yrCols / rep.totals.yrSales) * 100).toFixed(1) : '0.0';
         const activeRows = rep.rows.filter(r => r.yrSales > 0 || r.yrCols > 0 || Math.abs(r.balance) > 0.01);
         const shownRows = activeRows.length ? activeRows : rep.rows;
@@ -3609,16 +3639,20 @@
 
         body = `
           <div class="toolbar">
-            <h3 class="card-title grow" style="margin:0;">تقرير شامل لمركز: <span class="text-primary">${esc(cityFilter)}</span> ${rep.gov?`<span class="muted fs-12">(${esc(rep.gov)})</span>`:''} — ${yr}</h3>
-            <select style="width:auto;min-width:120px;" onchange="STATE.reportMetric=this.value;renderView()">
+            <h3 class="card-title grow" style="margin:0;">تقرير شامل لمركز: <span class="text-primary">${esc(cityFilter)}</span> ${rep.gov?`<span class="muted fs-12">(${esc(rep.gov)})</span>`:''} — ${esc(pLbl)}</h3>
+            <select style="width:auto;min-width:115px;" onchange="STATE.reportMetric=this.value;renderView()">
               <option value="sales" ${STATE.reportMetric!=='collections'?'selected':''}>المبيعات</option>
               <option value="collections" ${STATE.reportMetric==='collections'?'selected':''}>التحصيلات</option>
             </select>
-            <select style="width:auto;min-width:130px;" onchange="STATE.reportCityGov=this.value;STATE.reportCity='';renderView()">
+            <select style="width:auto;min-width:115px;font-weight:700;" onchange="STATE.reportMonth=this.value;renderView()">
+              <option value="">كل الشهور</option>
+              ${MONTHS_AR.map((m,i)=>`<option value="${String(i+1).padStart(2,'0')}" ${mSel===String(i+1).padStart(2,'0')?'selected':''}>${m}</option>`).join('')}
+            </select>
+            <select style="width:auto;min-width:125px;" onchange="STATE.reportCityGov=this.value;STATE.reportCity='';renderView()">
               <option value="">كل المحافظات</option>
               ${DB.governorates.map(g=>`<option value="${esc(g)}" ${govFilter===g?'selected':''}>${esc(g)}</option>`).join('')}
             </select>
-            <select style="width:auto;min-width:140px;font-weight:700;" onchange="STATE.reportCity=this.value;renderView()">
+            <select style="width:auto;min-width:135px;font-weight:700;" onchange="STATE.reportCity=this.value;renderView()">
               <option value="">كل المراكز</option>
               ${cityOptions.map(c=>`<option value="${esc(c)}" ${cityFilter===c?'selected':''}>${esc(c)}</option>`).join('')}
             </select>
@@ -3629,17 +3663,17 @@
 
           <div class="grid grid-4" style="margin-bottom:14px;">
             <div class="kpi-card">
-              <div class="kpi-label"><span>مبيعات ${esc(cityFilter)} (${yr})</span></div>
+              <div class="kpi-label"><span>مبيعات ${esc(cityFilter)} (${esc(pLbl)})</span></div>
               <div class="kpi-value tabular">${fmt(rep.totals.yrSales, 0)}</div>
               <div class="kpi-foot">${rep.totals.salesCountYr} فاتورة • التراكمي: <strong class="tabular">${fmt(rep.totals.allSales, 0)}</strong></div>
             </div>
             <div class="kpi-card">
-              <div class="kpi-label"><span>تحصيلات ${esc(cityFilter)} (${yr})</span></div>
+              <div class="kpi-label"><span>تحصيلات ${esc(cityFilter)} (${esc(pLbl)})</span></div>
               <div class="kpi-value tabular text-ok">${fmt(rep.totals.yrCols, 0)}</div>
               <div class="kpi-foot">${rep.totals.colsCountYr} حركة • التراكمي: <strong class="tabular">${fmt(rep.totals.allCols, 0)}</strong></div>
             </div>
             <div class="kpi-card">
-              <div class="kpi-label"><span>نسبة التحصيل (${yr})</span></div>
+              <div class="kpi-label"><span>نسبة التحصيل (${esc(pLbl)})</span></div>
               <div class="kpi-value tabular text-primary">${colPct}%</div>
               <div class="kpi-foot">الفرق: <strong class="tabular">${fmt(rep.totals.yrSales - rep.totals.yrCols, 0)}</strong></div>
             </div>
@@ -3657,8 +3691,8 @@
                 <tr>
                   <th>الصيدلية / المخزن</th>
                   <th>النوع</th>
-                  <th>مبيعات ${yr}</th>
-                  <th>تحصيلات ${yr}</th>
+                  <th>مبيعات ${esc(pLbl)}</th>
+                  <th>تحصيلات ${esc(pLbl)}</th>
                   <th>مبيعات تراكمية</th>
                   <th>تحصيلات تراكمية</th>
                   <th>المديونية الحالية</th>
@@ -3694,6 +3728,7 @@
             </table>
           </div>
 
+          ${mSel ? '' : `
           <h4 class="card-title" style="margin:0 0 8px;">التفصيل الشهري — ${isCol?'التحصيلات':'المبيعات'} في ${esc(cityFilter)} (${yr})</h4>
           <div class="table-wrap">
             <table>
@@ -3713,14 +3748,15 @@
                 </tr>
               </tfoot>
             </table>
-          </div>
+          </div>`}
         `;
       } else {
         const sourceArr = isCol ? DB.collections : DB.sales;
         const valField = isCol ? 'amount' : 'total';
+        const periodPrefix = yr + '-' + (mSel ? mSel + '-' : '');
         const byKey = {};
         for (const s of sourceArr) {
-          if (!s.date || !s.date.startsWith(yr+'-')) continue;
+          if (!s.date || !s.date.startsWith(periodPrefix)) continue;
           if (govFilter && (s.governorate || '') !== govFilter) continue;
           const key = isCenter
             ? (s.city || 'غير محدد')
@@ -3729,51 +3765,90 @@
           if (!byKey[key]) byKey[key] = Array(12).fill(0);
           if (m>=0 && m<12) byKey[key][m] += Number(s[valField])||0;
         }
-        const rows = Object.entries(byKey).map(([k, arr]) => ({ key: k, arr, total: arr.reduce((a,b)=>a+b,0) })).sort((a,b)=>b.total-a.total);
+        const rows = Object.entries(byKey).map(([k, arr]) => ({ key: k, arr, total: mSel ? (arr[mIdx]||0) : arr.reduce((a,b)=>a+b,0) })).filter(r => !mSel || r.total > 0).sort((a,b)=>b.total-a.total);
         const monthSums = Array(12).fill(0);
         rows.forEach(r => r.arr.forEach((v,i)=>monthSums[i]+=v));
-        const grandTot = monthSums.reduce((a,b)=>a+b,0);
+        const grandTot = mSel ? (monthSums[mIdx]||0) : monthSums.reduce((a,b)=>a+b,0);
+
+        // Matching KPI strip (period sales + period collections + cumulative!)
+        const pSalesTot = DB.sales.filter(s => s.date && s.date.startsWith(periodPrefix) && (!govFilter || (s.governorate||'')===govFilter)).reduce((a,s)=>a+(Number(s.total)||0), 0);
+        const pColsTot = DB.collections.filter(c => c.date && c.date.startsWith(periodPrefix) && (!govFilter || (c.governorate||'')===govFilter)).reduce((a,c)=>a+(Number(c.amount)||0), 0);
+        const allSalesTot = DB.sales.filter(s => !govFilter || (s.governorate||'')===govFilter).reduce((a,s)=>a+(Number(s.total)||0), 0);
+        const allColsTot = DB.collections.filter(c => !govFilter || (c.governorate||'')===govFilter).reduce((a,c)=>a+(Number(c.amount)||0), 0);
+        const pctTot = pSalesTot > 0 ? ((pColsTot/pSalesTot)*100).toFixed(1) : '0.0';
+
         const titleTxt = isCenter
-          ? `${isCol?'تحصيلات':'مبيعات'} المراكز والمناطق الشهرية (${yr})${govFilter?' — '+govFilter:''}`
-          : (isReg ? `${isCol?'تحصيلات':'مبيعات'} المحافظات الشهرية (${yr})` : `مبيعات العملاء الشهرية (${yr})`);
+          ? `${isCol?'تحصيلات':'مبيعات'} المراكز والمناطق (${pLbl})${govFilter?' — '+govFilter:''}`
+          : (isReg ? `${isCol?'تحصيلات':'مبيعات'} المحافظات (${pLbl})` : `مبيعات العملاء الشهرية (${yr})`);
         const colLabel = isCenter ? 'المركز / المنطقة' : (isReg ? 'المحافظة' : 'العميل');
         body = `
           <div class="toolbar">
             <h3 class="card-title grow" style="margin:0;">${esc(titleTxt)}</h3>
             ${(isCenter || isReg) ? `
-              <select style="width:auto;min-width:120px;" onchange="STATE.reportMetric=this.value;renderView()">
+              <select style="width:auto;min-width:115px;" onchange="STATE.reportMetric=this.value;renderView()">
                 <option value="sales" ${STATE.reportMetric!=='collections'?'selected':''}>المبيعات</option>
                 <option value="collections" ${STATE.reportMetric==='collections'?'selected':''}>التحصيلات</option>
+              </select>
+              <select style="width:auto;min-width:115px;font-weight:700;" onchange="STATE.reportMonth=this.value;renderView()">
+                <option value="">كل الشهور</option>
+                ${MONTHS_AR.map((m,i)=>`<option value="${String(i+1).padStart(2,'0')}" ${mSel===String(i+1).padStart(2,'0')?'selected':''}>${m}</option>`).join('')}
               </select>` : ''}
             ${isCenter ? `
-              <select style="width:auto;min-width:130px;" onchange="STATE.reportCityGov=this.value;STATE.reportCity='';renderView()">
+              <select style="width:auto;min-width:125px;" onchange="STATE.reportCityGov=this.value;STATE.reportCity='';renderView()">
                 <option value="">كل المحافظات</option>
                 ${DB.governorates.map(g=>`<option value="${esc(g)}" ${govFilter===g?'selected':''}>${esc(g)}</option>`).join('')}
               </select>
-              <select style="width:auto;min-width:140px;font-weight:700;" onchange="STATE.reportCity=this.value;renderView()">
+              <select style="width:auto;min-width:135px;font-weight:700;" onchange="STATE.reportCity=this.value;renderView()">
                 <option value="">كل المراكز</option>
                 ${cityOptions.map(c=>`<option value="${esc(c)}" ${cityFilter===c?'selected':''}>${esc(c)}</option>`).join('')}
               </select>` : ''}
             <button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','reports')">📄 واتساب PDF</button>
             <button class="btn btn-sm" onclick="exportMatrixReportCSV('${STATE.reportTab}')">تصدير CSV</button>
           </div>
-          ${isCenter ? `<div class="fs-12 muted" style="margin-bottom:10px;">💡 اختار أي مركز من قائمة <strong>«كل المراكز»</strong> أو اضغط على اسم المركز في الجدول لعرض تقرير شامل بكل صيدليات ومخازن المركز (مبيعات + تحصيلات + مديونية).</div>` : ''}
+          ${(isCenter || isReg) ? `
+          <div class="grid grid-4" style="margin-bottom:14px;">
+            <div class="kpi-card">
+              <div class="kpi-label"><span>إجمالي المبيعات (${esc(pLbl)})</span></div>
+              <div class="kpi-value tabular">${fmt(pSalesTot, 0)}</div>
+              <div class="kpi-foot">التراكمي: <strong class="tabular">${fmt(allSalesTot, 0)}</strong></div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>إجمالي التحصيلات (${esc(pLbl)})</span></div>
+              <div class="kpi-value tabular text-ok">${fmt(pColsTot, 0)}</div>
+              <div class="kpi-foot">التراكمي: <strong class="tabular">${fmt(allColsTot, 0)}</strong></div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>نسبة التحصيل (${esc(pLbl)})</span></div>
+              <div class="kpi-value tabular text-primary">${pctTot}%</div>
+              <div class="kpi-foot">الفرق: <strong class="tabular">${fmt(pSalesTot - pColsTot, 0)}</strong></div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label"><span>عدد ${isCenter?'المراكز النشطة':'المحافظات النشطة'}</span></div>
+              <div class="kpi-value tabular">${rows.length}</div>
+              <div class="kpi-foot">${govFilter ? `محافظة: ${esc(govFilter)}` : (mSel ? `خلال شهر ${MONTHS_AR[mIdx]}` : `سنة ${yr}`)}</div>
+            </div>
+          </div>` : ''}
+          ${isCenter ? `<div class="fs-12 muted no-print" style="margin-bottom:10px;">💡 اختار أي مركز من قائمة <strong>«كل المراكز»</strong> أو اضغط على اسم المركز في الجدول لعرض تقرير شامل بكل صيدليات ومخازن المركز (مبيعات + تحصيلات + مديونية).</div>` : ''}
           ${(isCenter && rows.length) ? `<div style="margin-bottom:14px;">${svgHBarList(rows.slice(0,8).map(r=>({label:r.key+(DB.cityMap[r.key]?` (${DB.cityMap[r.key]})`:''), value:r.total, display:fmt(r.total,0)+' ج.م'})))}</div>` : ''}
           <div class="table-wrap">
             <table>
-              <thead><tr><th>${colLabel}</th>${isCenter?'<th>المحافظة</th>':''}${MONTHS_EN.map(m=>`<th>${m}</th>`).join('')}<th>الإجمالي</th></tr></thead>
+              <thead><tr><th>${colLabel}</th>${isCenter?'<th>المحافظة</th>':''}${mSel ? `<th>${MONTHS_AR[mIdx]} ${yr}</th><th>النسبة %</th>` : MONTHS_EN.map(m=>`<th>${m}</th>`).join('')}<th>الإجمالي</th></tr></thead>
               <tbody>
                 ${rows.map(r=>`<tr ${isCenter && r.key!=='غير محدد' ? `style="cursor:pointer;" onclick="STATE.reportCity='${esc(r.key).replace(/'/g,"\\'")}';renderView()"` : ''}>
                   <td class="fw-700" style="white-space:nowrap;">${isCenter && r.key!=='غير محدد' ? `<span class="text-primary">${esc(r.key)}</span>` : esc(r.key)}</td>
                   ${isCenter?`<td class="fs-12 muted" style="white-space:nowrap;">${esc(DB.cityMap[r.key]||'—')}</td>`:''}
-                  ${r.arr.map(v=>`<td class="num-cell fs-12 ${v===0?'muted':''}">${v?fmt(v,0):'—'}</td>`).join('')}
+                  ${mSel
+                    ? `<td class="num-cell fw-700">${fmt(r.total,0)}</td><td class="num-cell muted">${grandTot>0?((r.total/grandTot)*100).toFixed(1)+'%':'0%'}</td>`
+                    : r.arr.map(v=>`<td class="num-cell fs-12 ${v===0?'muted':''}">${v?fmt(v,0):'—'}</td>`).join('')}
                   <td class="num-cell fw-800">${fmt(r.total,0)}</td>
-                </tr>`).join('') || `<tr><td colspan="${isCenter?15:14}" class="empty-state">لا توجد بيانات مطابقة</td></tr>`}
+                </tr>`).join('') || `<tr><td colspan="${mSel?(isCenter?5:4):(isCenter?15:14)}" class="empty-state">لا توجد بيانات مطابقة</td></tr>`}
               </tbody>
               <tfoot>
                 <tr>
                   <td>الإجمالي</td>${isCenter?'<td></td>':''}
-                  ${monthSums.map(v=>`<td class="num-cell fs-12">${fmt(v,0)}</td>`).join('')}
+                  ${mSel
+                    ? `<td class="num-cell fw-800">${fmt(grandTot,0)}</td><td class="num-cell">100%</td>`
+                    : monthSums.map(v=>`<td class="num-cell fs-12">${fmt(v,0)}</td>`).join('')}
                   <td class="num-cell text-ok">${fmt(grandTot,0)}</td>
                 </tr>
               </tfoot>
@@ -4737,11 +4812,12 @@
     const prevBal = inv.customer ? getCustomerBalance(inv.customer).balance : 0;
     const d = Number(inv.discount) || 0;
     let invTotal = 0;
+    const isSimple = STATE.invPrintMode === 'simple';
     const lines = [
       `*${DB.meta.company} — ${DB.meta.companyAr}*`,
-      `${DB.meta.address}`,
-      `ت: ${DB.meta.phone} | س.ت: ${DB.meta.cr}`,
-      `ب.ض: ${DB.meta.taxId}`,
+      isSimple ? '' : `${DB.meta.address}`,
+      isSimple ? `ت: ${DB.meta.phone}` : `ت: ${DB.meta.phone} | س.ت: ${DB.meta.cr}`,
+      isSimple ? '' : `ب.ض: ${DB.meta.taxId}`,
       `━━━━━━━━━━━━━━`,
       `*فاتورة رقم:* ${inv.invoiceNo}`,
       `*التاريخ:* ${inv.date}`,
@@ -4789,7 +4865,7 @@
     const bal = getCustomerBalance(s.customer);
     const lines = [
       `*${DB.meta.company} — ${DB.meta.companyAr}*`,
-      `ت: ${DB.meta.phone} | س.ت: ${DB.meta.cr}`,
+      `ت: ${DB.meta.phone}`,
       `━━━━━━━━━━━━━━`,
       `*فاتورة مبيعات #${s.invoiceNo || s.id}*`,
       `*التاريخ:* ${s.date}`,
@@ -4845,38 +4921,42 @@
   }
   function exportCenterReportCSV(city) {
     const yr = STATE.year;
-    const rep = getCenterComprehensiveReport(city, yr);
-    const hdr = ['الصيدلية/المخزن','النوع',`مبيعات ${yr}`,`تحصيلات ${yr}`,'مبيعات تراكمية','تحصيلات تراكمية','المديونية الحالية',...MONTHS_AR.map(m=>`مبيعات ${m}`),...MONTHS_AR.map(m=>`تحصيل ${m}`)];
+    const mSel = STATE.reportMonth || '';
+    const rep = getCenterComprehensiveReport(city, yr, mSel);
+    const pLbl = rep.periodLabel;
+    const hdr = ['الصيدلية/المخزن','النوع',`مبيعات ${pLbl}`,`تحصيلات ${pLbl}`,'مبيعات تراكمية','تحصيلات تراكمية','المديونية الحالية',...(mSel?[]:[...MONTHS_AR.map(m=>`مبيعات ${m}`),...MONTHS_AR.map(m=>`تحصيل ${m}`)])];
     const lines = [hdr.map(csvCell).join(',')];
     for (const r of rep.rows) {
-      lines.push([r.name, r.isWarehouse?'مخزن':'صيدلية', Math.round(r.yrSales*100)/100, Math.round(r.yrCols*100)/100, Math.round(r.allSales*100)/100, Math.round(r.allCols*100)/100, Math.round(r.balance*100)/100, ...r.mSales.map(v=>Math.round(v)), ...r.mCols.map(v=>Math.round(v))].map(csvCell).join(','));
+      lines.push([r.name, r.isWarehouse?'مخزن':'صيدلية', Math.round(r.yrSales*100)/100, Math.round(r.yrCols*100)/100, Math.round(r.allSales*100)/100, Math.round(r.allCols*100)/100, Math.round(r.balance*100)/100, ...(mSel?[]:[...r.mSales.map(v=>Math.round(v)), ...r.mCols.map(v=>Math.round(v))])].map(csvCell).join(','));
     }
-    downloadFile(`center_${city}_${yr}.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+    downloadFile(`center_${city}_${yr}${mSel?'-'+mSel:''}.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
   }
   function exportMatrixReportCSV(tab) {
     const yr = STATE.year;
     const isCenter = tab === 'centers';
     const isReg = tab === 'regions';
+    const mSel = (isCenter || isReg) ? (STATE.reportMonth || '') : '';
+    const mIdx = mSel ? (parseInt(mSel,10)-1) : -1;
     const isCol = STATE.reportMetric === 'collections' && (isCenter || isReg);
     const arrSrc = isCol ? DB.collections : DB.sales;
     const valF = isCol ? 'amount' : 'total';
     const govFilter = isCenter ? (STATE.reportCityGov || '') : '';
+    const prefix = yr + '-' + (mSel ? mSel + '-' : '');
     const byKey = {};
     for (const s of arrSrc) {
-      if (!s.date || !s.date.startsWith(yr+'-')) continue;
+      if (!s.date || !s.date.startsWith(prefix)) continue;
       if (govFilter && (s.governorate||'') !== govFilter) continue;
       const key = isCenter ? (s.city||'غير محدد') : (isReg ? (s.governorate||'غير محدد') : (s.customer||'غير محدد'));
       const m = parseInt(s.date.slice(5,7),10)-1;
       if (!byKey[key]) byKey[key] = Array(12).fill(0);
       if (m>=0 && m<12) byKey[key][m] += Number(s[valF])||0;
     }
-    const hdr = [isCenter?'المركز/المنطقة':(isReg?'المحافظة':'العميل'), ...(isCenter?['المحافظة']:[]), ...MONTHS_AR, 'الإجمالي'];
+    const hdr = [isCenter?'المركز/المنطقة':(isReg?'المحافظة':'العميل'), ...(isCenter?['المحافظة']:[]), ...(mSel?[MONTHS_AR[mIdx]]:MONTHS_AR), 'الإجمالي'];
     const lines = [hdr.map(csvCell).join(',')];
-    Object.entries(byKey).sort((a,b)=>b[1].reduce((x,y)=>x+y,0)-a[1].reduce((x,y)=>x+y,0)).forEach(([k, arr]) => {
-      const tot = arr.reduce((x,y)=>x+y,0);
-      lines.push([k, ...(isCenter?[DB.cityMap[k]||'']:[]), ...arr.map(v=>Math.round(v*100)/100), Math.round(tot*100)/100].map(csvCell).join(','));
+    Object.entries(byKey).map(([k, arr]) => ({ k, arr, tot: mSel ? (arr[mIdx]||0) : arr.reduce((x,y)=>x+y,0) })).sort((a,b)=>b.tot-a.tot).forEach(({ k, arr, tot }) => {
+      lines.push([k, ...(isCenter?[DB.cityMap[k]||'']:[]), ...(mSel?[Math.round(tot*100)/100]:arr.map(v=>Math.round(v*100)/100)), Math.round(tot*100)/100].map(csvCell).join(','));
     });
-    downloadFile(`report_${tab}_${yr}.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+    downloadFile(`report_${tab}_${yr}${mSel?'-'+mSel:''}.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
   }
 
 
@@ -4991,14 +5071,24 @@
     const allRows = (doc.rows && doc.rows.length) ? doc.rows : [cols.map((_, i) => i === 0 ? '(لا توجد بيانات)' : '—')];
 
     // Row height & rows per page tuned for sharp print readability
-    const maxPages = doc.maxPages || 6;
+    const isInvoiceDoc = !!doc.isInvoice;
+    const hasSummary = !!(doc.summary && doc.summary.length);
+    const showTopSummary = hasSummary && !isInvoiceDoc;
+    const sumColsPerRow = landscape ? 4 : Math.min(4, doc.summary ? doc.summary.length : 1);
+    const sumRowCount = showTopSummary ? Math.ceil(doc.summary.length / sumColsPerRow) : 0;
+    const sumCardH = landscape ? 84 : 96;
+    const sumGapY = 10;
+    const topSumBlockH = showTopSummary ? (sumRowCount * sumCardH + (sumRowCount - 1) * sumGapY + 18) : 0;
+
+    const maxPages = doc.maxPages || 8;
     const hdrH = landscape ? 44 : 52;
     const rowH = landscape ? 36 : (allRows.length > 16 ? 38 : 48);
-    const hasFooterSig = !doc.hideSignatures;
-    const firstTop = landscape ? 210 : 326;
+    const hasFooterSig = isInvoiceDoc && !doc.hideSignatures;
+    const bannerBottomFirst = landscape ? 194 : 298;
+    const firstTop = bannerBottomFirst + 16 + topSumBlockH;
     const contTop = landscape ? 110 : 130;
-    const bottomReserveFirst = doc.summary && doc.summary.length ? (landscape ? 148 : 250) : (landscape ? 84 : 120);
-    const bottomReserveLast = (doc.summary && doc.summary.length ? (landscape ? 148 : 160) : 40) + (hasFooterSig && !landscape ? 130 : 60);
+    const bottomReserveFirst = (hasSummary && isInvoiceDoc) ? (landscape ? 148 : 250) : (landscape ? 76 : 90);
+    const bottomReserveLast = ((hasSummary && isInvoiceDoc) ? (landscape ? 148 : 160) : 40) + (hasFooterSig && !landscape ? 130 : 60);
 
     const availSingle = H - firstTop - hdrH - bottomReserveLast;
     const singleMaxRows = Math.max(5, Math.floor(availSingle / rowH));
@@ -5039,7 +5129,8 @@
 
       if (pg.isFirst) {
         // Full Company Header with REAL Bonita Pharm Logo!
-        const isSimpleMode = !!doc.simpleMode;
+        // STRICT ALLOW-LIST: CR & TaxID appear ONLY when doc.showTaxInfo === true (official tax invoice)!
+        const showTaxHeader = !!doc.showTaxInfo;
         const logoH = landscape ? 66 : 86;
         const logoW = Math.round(logoH * (420 / 231));
         const logoX = W - PAD - logoW, logoY = landscape ? 32 : 46;
@@ -5048,13 +5139,14 @@
         } else {
           pdfText(ctx, DB.meta.company, W - PAD, logoY + logoH/2, { font: 'bold 30px "Segoe UI", Arial, sans-serif', color: '#0f172a' });
         }
-        if (!isSimpleMode) {
+        if (showTaxHeader) {
           pdfText(ctx, DB.meta.address || '', logoX - 18, logoY + (landscape?26:34), { font: `${landscape?15:18}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#475569' });
           pdfText(ctx, `ت: ${DB.meta.phone || ''}`, logoX - 18, logoY + (landscape?50:64), { font: `bold ${landscape?16:20}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f172a' });
           pdfText(ctx, `س.ت: ${DB.meta.cr || ''}`, PAD, logoY + 22, { align: 'left', font: `bold ${landscape?16:19}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#334155' });
           pdfText(ctx, `ب.ض: ${DB.meta.taxId || ''}`, PAD, logoY + (landscape?48:54), { align: 'left', font: `bold ${landscape?16:19}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#334155' });
         } else {
-          // Simple non-tax statement: Logo + fixed phone only!
+          // Non-tax reports, statements & simple bills: Logo + Phone ONLY (no CR / no TaxID)!
+          pdfText(ctx, DB.meta.companyAr || 'بونيتا فارم', logoX - 18, logoY + (landscape?28:34), { font: `bold ${landscape?20:23}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f766e' });
           pdfText(ctx, `ت: ${DB.meta.phone || ''}`, PAD, logoY + logoH/2, { align: 'left', font: `bold ${landscape?18:22}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f172a' });
         }
 
@@ -5084,6 +5176,33 @@
         if (doc.discountLabel) metaParts.push(`الخصم: ${doc.discountLabel}`);
         if (metaParts.length && !landscape) {
           pdfText(ctx, metaParts.join('   |   '), W - PAD - 20, bannerY + 112, { font: '18px "Segoe UI", Tahoma, Arial, sans-serif', color: '#475569', maxWidth: tableW - 40 });
+        }
+
+        // Draw FULL KPI summary cards RIGHT AT THE TOP of Page 1 (before table) for all reports/pages/statements!
+        if (showTopSummary) {
+          const gapX = 12;
+          let kY = bannerBottomFirst + 14;
+          for (let rIdx = 0; rIdx < sumRowCount; rIdx++) {
+            const slice = doc.summary.slice(rIdx * sumColsPerRow, (rIdx + 1) * sumColsPerRow);
+            const nInRow = slice.length;
+            const cw = (tableW - gapX * (nInRow - 1)) / nInRow;
+            slice.forEach((it, cIdx) => {
+              const cx = W - PAD - cw * (cIdx + 1) - gapX * cIdx;
+              ctx.fillStyle = it.bg || '#f8fafc';
+              ctx.strokeStyle = it.border || '#cbd5e1';
+              ctx.lineWidth = 1.6;
+              drawRoundedRect(ctx, cx, kY, cw, sumCardH, 10);
+              ctx.fill();
+              ctx.stroke();
+              const hasSub = !!it.sub;
+              pdfText(ctx, it.label, cx + cw/2, kY + (hasSub ? 20 : 28), { align: 'center', font: `bold ${landscape?14:15}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#475569', maxWidth: cw - 16 });
+              pdfText(ctx, it.value, cx + cw/2, kY + (hasSub ? (landscape?48:53) : (landscape?58:65)), { dir: 'ltr', align: 'center', font: `bold ${landscape?21:23}px "Segoe UI", Tahoma, Arial, sans-serif`, color: it.color || '#0f172a', maxWidth: cw - 16 });
+              if (hasSub) {
+                pdfText(ctx, it.sub, cx + cw/2, kY + (landscape?72:80), { align: 'center', font: `${landscape?12:13}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#64748b', maxWidth: cw - 14 });
+              }
+            });
+            kY += sumCardH + sumGapY;
+          }
         }
       } else {
         // Compact Continuation Header
@@ -5147,8 +5266,8 @@
         pdfText(ctx, pg.truncatedNote, W / 2, cy + 20, { align: 'center', font: 'bold 15px "Segoe UI", Tahoma, Arial, sans-serif', color: '#d97706' });
       }
 
-      // Summary Box + Signatures on last page
-      if (pg.isLast && doc.summary && doc.summary.length) {
+      // Summary Box + Signatures on last page (for single invoices only — reports already show full KPIs at TOP of Page 1!)
+      if (pg.isLast && isInvoiceDoc && hasSummary) {
         const sumH = landscape ? 88 : 106;
         const sumY = Math.min(cy + (pg.truncatedNote ? 38 : 24), H - sumH - (hasFooterSig && !landscape ? 145 : 70));
         ctx.fillStyle = '#f8fafc';
@@ -5240,7 +5359,7 @@
         fileName: `Bonita-Invoice-${String(inv.invoiceNo||'new').replace(/[^a-zA-Z0-9_-]/g,'')}.pdf`,
         phone: document.getElementById('tax_wa_phone')?.value || inv.phone || '',
         textFallback: () => buildTaxInvoiceText(),
-        title: (STATE.invPrintMode==='simple' ? 'بيان أسعار ومبيعات (غير ضريبي)' : 'فاتورة مبيعات / ضريبية'), simpleMode: (STATE.invPrintMode==='simple'),
+        title: (STATE.invPrintMode==='simple' ? 'بيان أسعار ومبيعات (غير ضريبي)' : 'فاتورة مبيعات / ضريبية'), isInvoice: true, showTaxInfo: (STATE.invPrintMode!=='simple'), simpleMode: (STATE.invPrintMode==='simple'),
         docNo: inv.invoiceNo, date: inv.date, customer: inv.customer || '—',
         address: inv.address || '', warehouse: inv.warehouse || 'الرئيسي',
         discountLabel: `${Math.round(d*100)}%`, accentLastCol: true,
@@ -5281,6 +5400,7 @@
         phone: '',
         textFallback: () => `*${DB.meta.companyAr} — فاتورة #${s.invoiceNo||s.id}*\nالتاريخ: ${s.date}\nالعميل: ${s.customer}\nالإجمالي: *${fmt(s.total)} ج.م*\nالمديونية: ${fmt(bal.balance)} ج.م`,
         title: 'فاتورة مبيعات',
+        isInvoice: true, showTaxInfo: false,
         docNo: s.invoiceNo || s.id, date: s.date, customer: s.customer,
         address: [s.city, s.governorate].filter(Boolean).join(' - '), warehouse: s.warehouse || '',
         discountLabel: fmtPct(s.discount) + (s.cashDiscount ? ` + ${fmtPct(s.cashDiscount)}` : ''),
@@ -5322,6 +5442,7 @@
         phone: '',
         textFallback: () => `*إشعار مرتجع / خصم — ${DB.meta.companyAr}*\nالتاريخ: ${r.date}\nالعميل: ${r.customer}\nالحالة: ${condLabel}\nالقيمة المخصومة: *${fmt(r.total)} ج.م*${r.reason?'\nالسبب: '+r.reason:''}\nالمديونية الحالية: ${fmt(bal.balance)} ج.م`,
         title: `إشعار مرتجع مبيعات (${r.condition==='good'?'سليم للمخزن':'هالك / إكسباير'})`,
+        isInvoice: true, showTaxInfo: false,
         docNo: r.id, date: r.date, customer: r.customer,
         address: [r.city, r.governorate].filter(Boolean).join(' - ') + (r.reason ? ' | ' + r.reason : ''),
         warehouse: r.condition === 'good' ? (r.warehouse || 'الرئيسي') : 'هالك (لا يرجع للمخزن)',
@@ -5342,40 +5463,53 @@
       };
     }
 
-    // 3. Customer Statement
+    // 3. Customer Statement (respects month/year filter + FULL cumulative KPIs, NO tax ID/CR!)
     if (kind === 'statement') {
       const cust = ref;
       const bal = getCustomerBalance(cust);
       const custMeta = DB.customers.find(c => c.name === cust);
-      const txns = [
-        ...DB.sales.filter(s => s.customer === cust).map(s => ({ date: s.date, type: 'فاتورة مبيعات', debit: Number(s.total)||0, credit: 0 })),
-        ...DB.collections.filter(c => c.customer === cust).map(c => ({ date: c.date, type: 'تحصيل دفعة', debit: 0, credit: Number(c.amount)||0 })),
-        ...ensureReturns().filter(r => r.customer === cust).map(r => ({ date: r.date, type: r.condition==='good' ? `مرتجع سليم ← ${r.warehouse||'الرئيسي'}` : 'مرتجع هالك / إكسباير', debit: 0, credit: Number(r.total)||0 })),
+      const mFilter = STATE.stmtMonth || '';
+      const yrPrefix = String(STATE.year) + '-';
+      const matchPeriod = (d) => {
+        if (!mFilter) return STATE.stmtAllYears ? true : (d && d.startsWith(yrPrefix));
+        return d && d.startsWith(yrPrefix + mFilter);
+      };
+      const periodLbl = mFilter ? `${MONTHS_AR[parseInt(mFilter,10)-1]} ${STATE.year}` : (STATE.stmtAllYears ? 'كل الفترات' : `سنة ${STATE.year}`);
+      const allTxns = [
+        ...DB.sales.filter(s => s.customer === cust).map(s => ({ date: s.date, type: 'فاتورة مبيعات', debit: Number(s.total)||0, credit: 0, kind: 'sale' })),
+        ...DB.collections.filter(c => c.customer === cust).map(c => ({ date: c.date, type: 'تحصيل دفعة', debit: 0, credit: Number(c.amount)||0, kind: 'col' })),
+        ...ensureReturns().filter(r => r.customer === cust).map(r => ({ date: r.date, type: r.condition==='good' ? `مرتجع سليم ← ${r.warehouse||'الرئيسي'}` : 'مرتجع هالك / إكسباير', debit: 0, credit: Number(r.total)||0, kind: 'ret' })),
       ].sort((a,b) => (a.date||'').localeCompare(b.date||''));
       let running = 0;
-      const withBal = txns.map(t => { running += t.debit - t.credit; return { ...t, bal: running }; });
+      const withBalAll = allTxns.map(t => { running += t.debit - t.credit; return { ...t, bal: running }; });
+      const withBal = withBalAll.filter(t => matchPeriod(t.date));
+      const pSales = withBal.filter(t=>t.kind==='sale').reduce((a,t)=>a+t.debit,0);
+      const pCols = withBal.filter(t=>t.kind==='col').reduce((a,t)=>a+t.credit,0);
+      const pRets = withBal.filter(t=>t.kind==='ret').reduce((a,t)=>a+t.credit,0);
       const rows = withBal.map(t => [t.date, t.type, t.debit ? fmt(t.debit) : '—', t.credit ? fmt(t.credit) : '—', fmt(t.bal)]);
+      rows.push([`إجمالي الفترة (${periodLbl})`, `${withBal.length} حركة`, fmt(pSales), fmt(pCols + pRets), fmt(bal.balance)]);
       return {
         fileName: `Bonita-Statement-${todayStr()}.pdf`,
-        phone: '',
-        textFallback: () => `*كشف حساب — ${DB.meta.companyAr}*\nالعميل: ${cust}\nالمبيعات: ${fmt(bal.sales)}\nالتحصيلات: ${fmt(bal.cols)}\nالمديونية: *${fmt(bal.balance)} ج.م*`,
-        title: `كشف حساب عميل (${withBal.length} حركة)`,
-        docNo: todayStr(), date: todayStr(), customer: cust,
+        phone: '', showTaxInfo: false, hasTotalRow: true,
+        textFallback: () => `*كشف حساب — ${DB.meta.companyAr}*\nالعميل: ${cust}\nالفترة: ${periodLbl}\nالمبيعات: ${fmt(pSales)} (التراكمي: ${fmt(bal.sales)})\nالتحصيلات: ${fmt(pCols)} (التراكمي: ${fmt(bal.cols)})\nالمديونية الحالية: *${fmt(bal.balance)} ج.م*`,
+        title: `كشف حساب عميل — ${periodLbl} (${withBal.length} حركة)`,
+        docNoLabel: 'التاريخ', docNo: todayStr(), date: todayStr(), customer: cust,
         address: custMeta ? [custMeta.city, custMeta.governorate].filter(Boolean).join(' - ') : '',
         discountLabel: custMeta ? fmtPct(custMeta.discount) : '',
-        accentLastCol: true,
+        accentLastCol: true, hideSignatures: true,
         columns: equalCols([
-          { label: 'التاريخ', w: 18, dir: 'ltr' },
-          { label: 'البيان', w: 24, align: 'right' },
+          { label: 'التاريخ', w: 17, dir: 'ltr' },
+          { label: 'البيان', w: 25, align: 'right' },
           { label: 'مدين (مبيعات)', w: 19, dir: 'ltr' },
-          { label: 'دائن (تحصيل)', w: 19, dir: 'ltr' },
-          { label: 'الرصيد', w: 20, dir: 'ltr' },
+          { label: 'دائن (تحصيل/مرتجع)', w: 20, dir: 'ltr' },
+          { label: 'الرصيد التراكمي', w: 19, dir: 'ltr' },
         ]),
         rows,
         summary: [
-          { label: 'إجمالي المبيعات (ج.م)', value: fmt(bal.sales), color: '#0f172a' },
-          { label: 'إجمالي التحصيلات (ج.م)', value: fmt(bal.cols), color: '#059669' },
-          { label: 'الرصيد / المديونية (ج.م)', value: fmt(bal.balance), color: bal.balance > 0 ? '#dc2626' : '#0f766e' },
+          { label: `مبيعات (${periodLbl})`, value: fmt(pSales,0) + ' ج.م', sub: `التراكمي: ${fmt(bal.sales,0)} ج.م`, color: '#0f172a' },
+          { label: `تحصيلات (${periodLbl})`, value: fmt(pCols,0) + ' ج.م', sub: `التراكمي: ${fmt(bal.cols,0)} ج.م`, color: '#059669' },
+          ...(bal.returns > 0 ? [{ label: 'المرتجعات المخصومة', value: fmt(bal.returns,0) + ' ج.م', sub: `الفترة: ${fmt(pRets,0)} ج.م`, color: '#d97706' }] : []),
+          { label: 'المديونية الحالية', value: fmt(bal.balance,0) + ' ج.م', sub: custMeta ? `خصم ${fmtPct(custMeta.discount)}` : 'صافي الحساب', color: bal.balance > 0.01 ? '#dc2626' : '#0f766e', border: bal.balance > 0.01 ? '#fca5a5' : '#5eead4' },
         ]
       };
     }
@@ -5392,31 +5526,44 @@
       let yrS = 0, yrC = 0;
       DB.sales.forEach(s => { if (s.date.startsWith(yr+'-')) { const m = +s.date.slice(5,7)-1; if(m>=0&&m<12) mSales[m]+=+s.total||0; yrS+=+s.total||0; }});
       DB.collections.forEach(c => { if (c.date.startsWith(yr+'-')) { const m = +c.date.slice(5,7)-1; if(m>=0&&m<12) mCols[m]+=+c.amount||0; yrC+=+c.amount||0; }});
-      const profMat = computeYearProfits(yr);
-      const mProf = profMat.map(r => Object.values(r).reduce((a,b)=>a+b,0));
-      const yrP = mProf.reduce((a,b)=>a+b,0);
+      const allRets = ensureReturns();
+      const totalRetAll = allRets.reduce((a,r)=>a+(Number(r.total)||0),0);
+      const totalDebtAll = totalSalesAll - totalColsAll - totalRetAll;
+      const yrExp = DB.expenses.filter(e=>e.date && e.date.startsWith(yr+'-')).reduce((a,e)=>a+(Number(e.amount)||0),0);
+      const yrRets = allRets.filter(r=>r.date && r.date.startsWith(yr+'-'));
+      const yrRetGood = yrRets.filter(r=>r.condition==='good').reduce((a,r)=>a+(Number(r.total)||0),0);
+      const yrRetExp = yrRets.filter(r=>r.condition==='expired').reduce((a,r)=>a+(Number(r.total)||0),0);
+      const yrRetExpCost = yrRets.filter(r=>r.condition==='expired').reduce((a,r)=>a+(Number(r.costTotal)||0),0);
+      const netSum = computeYearNetProfitSummary(yr);
+      const mProf = netSum.months.map(mo => mo.net);
+      const yrP = netSum.totals.net;
       const invP = computeInventoryProfit().total;
+      const colPct = yrS > 0 ? ((yrC/yrS)*100).toFixed(1) : '0.0';
       const rows = MONTHS_AR.map((mn, i) => [mn, fmt(mSales[i],0), fmt(mCols[i],0), fmt(mSales[i]-mCols[i],0), fmt(mProf[i],0)]);
       rows.push([`الإجمالي (${yr})`, fmt(yrS,0), fmt(yrC,0), fmt(yrS-yrC,0), fmt(yrP,0)]);
       return {
         fileName: `Bonita-Dashboard-${yr}.pdf`, phone: '',
         title: `ملخص لوحة التحكم (${yr})`, docNoLabel: 'السنة', docNo: String(yr),
-        subtitle: `التراكمي — مبيعات: ${fmt(totalSalesAll,0)} | تحصيلات: ${fmt(totalColsAll,0)} | مصروفات: ${fmt(totalExpAll,0)}`,
-        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
-        textFallback: () => `*ملخص بونيتا فارم (${yr})*\nالمبيعات: ${fmt(yrS,0)}\nالتحصيلات: ${fmt(yrC,0)}\nالأرباح: ${fmt(yrP,0)}\nالمديونية بالسوق: ${fmt(totalSalesAll-totalColsAll,0)}\nأرباح المخزون: ${fmt(invP,0)}`,
+        subtitle: `نسبة التحصيل: ${colPct}% • التراكمي — مبيعات: ${fmt(totalSalesAll,0)} | تحصيلات: ${fmt(totalColsAll,0)}`,
+        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true, showTaxInfo: false,
+        textFallback: () => `*ملخص بونيتا فارم (${yr})*\nالمبيعات: ${fmt(yrS,0)} (التراكمي: ${fmt(totalSalesAll,0)})\nالتحصيلات: ${fmt(yrC,0)} (التراكمي: ${fmt(totalColsAll,0)})\nصافي الربح: ${fmt(yrP,0)}\nالمديونية بالسوق: ${fmt(totalDebtAll,0)}\nأرباح المخزون: ${fmt(invP,0)}`,
         columns: equalCols([
           { label: 'الشهر', w: 20, align: 'right' },
           { label: 'المبيعات', w: 20, dir: 'ltr' },
           { label: 'التحصيلات', w: 20, dir: 'ltr' },
           { label: 'الفرق', w: 20, dir: 'ltr' },
-          { label: 'الأرباح التقديرية', w: 20, dir: 'ltr' },
+          { label: 'صافي الربح الحقيقي', w: 20, dir: 'ltr' },
         ]),
         rows,
         summary: [
-          { label: `مبيعات ${yr}`, value: fmt(yrS,0), color: '#0f172a' },
-          { label: `تحصيلات ${yr}`, value: fmt(yrC,0), color: '#059669' },
-          { label: 'مديونية السوق', value: fmt(totalSalesAll-totalColsAll,0), color: '#d97706' },
-          { label: `أرباح ${yr} / مخزون`, value: `${fmt(yrP,0)}`, color: '#0f766e' },
+          { label: `مبيعات ${yr}`, value: fmt(yrS,0), sub: `التراكمي: ${fmt(totalSalesAll,0)} (${DB.sales.length} فاتورة)`, color: '#0f172a' },
+          { label: `تحصيلات ${yr}`, value: fmt(yrC,0), sub: `التراكمي: ${fmt(totalColsAll,0)} (${DB.collections.length} حركة)`, color: '#059669' },
+          { label: 'إجمالي المديونية بالسوق', value: fmt(totalDebtAll,0), sub: totalRetAll>0?`بعد مرتجعات: ${fmt(totalRetAll,0)}`:'كل السنوات', color: '#d97706' },
+          { label: `صافي ربح ${yr} الحقيقي`, value: fmt(yrP,0), sub: `قبل الخصم: ${fmt(netSum.totals.gross,0)} • مخزون: ${fmt(invP,0)}`, color: yrP>=0?'#0f766e':'#dc2626' },
+          { label: `مصروفات ${yr}`, value: fmt(yrExp,0), sub: `التراكمي: ${fmt(totalExpAll,0)}`, color: '#dc2626' },
+          { label: `نسبة التحصيل (${yr})`, value: `${colPct}%`, sub: `الفرق: ${fmt(yrS-yrC,0)}`, color: '#0284c7' },
+          { label: `مرتجع سليم (${yr})`, value: fmt(yrRetGood,0), sub: `${yrRets.filter(r=>r.condition==='good').length} حركة`, color: '#059669' },
+          { label: `هالك/إكسباير (${yr})`, value: fmt(yrRetExp,0), sub: `خسارة تكلفة: ${fmt(yrRetExpCost,0)}`, color: '#dc2626' },
         ]
       };
     }
@@ -5552,68 +5699,91 @@
         };
       }
       if (STATE.reportTab === 'centers' && STATE.reportCity) {
-        const rep = getCenterComprehensiveReport(STATE.reportCity, yr);
+        const mSel = STATE.reportMonth || '';
+        const rep = getCenterComprehensiveReport(STATE.reportCity, yr, mSel);
+        const pLbl = rep.periodLabel;
         const activeRows = rep.rows.filter(r => r.yrSales > 0 || r.yrCols > 0 || Math.abs(r.balance) > 0.01);
         const shown = activeRows.length ? activeRows : rep.rows;
         const rows = shown.map(r => [r.name, r.isWarehouse?'مخزن':'صيدلية', fmt(r.yrSales,0), fmt(r.yrCols,0), fmt(r.allSales,0), fmt(r.allCols,0), fmt(r.balance,0)]);
         rows.push(['الإجمالي', `${shown.length} عميل`, fmt(rep.totals.yrSales,0), fmt(rep.totals.yrCols,0), fmt(rep.totals.allSales,0), fmt(rep.totals.allCols,0), fmt(rep.totals.balance,0)]);
         const colPct = rep.totals.yrSales > 0 ? ((rep.totals.yrCols/rep.totals.yrSales)*100).toFixed(1) : '0.0';
         return {
-          fileName: `Bonita-Center-${STATE.reportCity}-${yr}.pdf`, phone: '', landscape: true,
-          title: `تقرير شامل لمركز: ${STATE.reportCity}${rep.gov?' ('+rep.gov+')':''} — ${yr}`,
+          fileName: `Bonita-Center-${STATE.reportCity}-${yr}${mSel?'-'+mSel:''}.pdf`, phone: '', landscape: true,
+          title: `تقرير شامل لمركز: ${STATE.reportCity}${rep.gov?' ('+rep.gov+')':''} — ${pLbl}`,
           docNoLabel: 'عدد العملاء', docNo: String(shown.length),
-          subtitle: `مبيعات ${yr}: ${fmt(rep.totals.yrSales,0)} | تحصيلات ${yr}: ${fmt(rep.totals.yrCols,0)} | نسبة التحصيل: ${colPct}%`,
-          date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
-          textFallback: () => `*تقرير مركز ${STATE.reportCity} (${yr}) — ${DB.meta.companyAr}*\nمبيعات ${yr}: ${fmt(rep.totals.yrSales,0)}\nتحصيلات ${yr}: ${fmt(rep.totals.yrCols,0)}\nالمديونية الحالية: *${fmt(rep.totals.balance,0)} ج.م*\nعدد الصيدليات والمخازن: ${shown.length}`,
+          subtitle: `مبيعات ${pLbl}: ${fmt(rep.totals.yrSales,0)} | تحصيلات ${pLbl}: ${fmt(rep.totals.yrCols,0)} | نسبة التحصيل: ${colPct}%`,
+          date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true, showTaxInfo: false,
+          textFallback: () => `*تقرير مركز ${STATE.reportCity} (${pLbl}) — ${DB.meta.companyAr}*\nمبيعات ${pLbl}: ${fmt(rep.totals.yrSales,0)} (التراكمي: ${fmt(rep.totals.allSales,0)})\nتحصيلات ${pLbl}: ${fmt(rep.totals.yrCols,0)} (التراكمي: ${fmt(rep.totals.allCols,0)})\nالمديونية الحالية: *${fmt(rep.totals.balance,0)} ج.م*\nعدد الصيدليات والمخازن: ${shown.length}`,
           columns: equalCols([
             { label: 'الصيدلية / المخزن', w: 26, align: 'right' },
             { label: 'النوع', w: 9 },
-            { label: `مبيعات ${yr}`, w: 13, dir: 'ltr' },
-            { label: `تحصيلات ${yr}`, w: 13, dir: 'ltr' },
+            { label: `مبيعات ${pLbl}`, w: 13, dir: 'ltr' },
+            { label: `تحصيلات ${pLbl}`, w: 13, dir: 'ltr' },
             { label: 'مبيعات تراكمية', w: 13, dir: 'ltr' },
             { label: 'تحصيلات تراكمية', w: 13, dir: 'ltr' },
             { label: 'المديونية', w: 13, dir: 'ltr' },
           ]),
           rows,
           summary: [
-            { label: `مبيعات ${yr}`, value: fmt(rep.totals.yrSales,0), color: '#0f172a' },
-            { label: `تحصيلات ${yr}`, value: fmt(rep.totals.yrCols,0), color: '#059669' },
-            { label: 'نسبة التحصيل', value: `${colPct}%`, color: '#0f766e' },
-            { label: 'المديونية الحالية', value: fmt(rep.totals.balance,0), color: rep.totals.balance>0?'#dc2626':'#059669' },
+            { label: `مبيعات (${pLbl})`, value: fmt(rep.totals.yrSales,0), sub: `${rep.totals.salesCountYr} فاتورة • التراكمي: ${fmt(rep.totals.allSales,0)}`, color: '#0f172a' },
+            { label: `تحصيلات (${pLbl})`, value: fmt(rep.totals.yrCols,0), sub: `${rep.totals.colsCountYr} حركة • التراكمي: ${fmt(rep.totals.allCols,0)}`, color: '#059669' },
+            { label: 'نسبة التحصيل', value: `${colPct}%`, sub: `الفرق: ${fmt(rep.totals.yrSales-rep.totals.yrCols,0)}`, color: '#0f766e' },
+            { label: 'إجمالي المديونية الحالية', value: fmt(rep.totals.balance,0), sub: `${shown.length} صيدلية / مخزن`, color: rep.totals.balance>0.01?'#dc2626':'#059669' },
           ]
         };
       }
-      // customers | centers | regions
+      // customers | centers | regions (with Month filter + full KPIs!)
       const isCenter = STATE.reportTab === 'centers';
       const isReg = STATE.reportTab === 'regions';
+      const mSel = (isCenter || isReg) ? (STATE.reportMonth || '') : '';
+      const mIdx = mSel ? (parseInt(mSel,10)-1) : -1;
+      const pLbl = mSel ? `${MONTHS_AR[mIdx]} ${yr}` : String(yr);
       const isCol = STATE.reportMetric === 'collections' && (isCenter || isReg);
       const srcArr = isCol ? DB.collections : DB.sales;
       const valF = isCol ? 'amount' : 'total';
       const govFilter = isCenter ? (STATE.reportCityGov || '') : '';
+      const prefix = yr + '-' + (mSel ? mSel + '-' : '');
       const byKey = {};
       for (const s of srcArr) {
-        if (!s.date || !s.date.startsWith(yr+'-')) continue;
+        if (!s.date || !s.date.startsWith(prefix)) continue;
         if (govFilter && (s.governorate||'') !== govFilter) continue;
         const key = isCenter ? (s.city||'غير محدد') : (isReg ? (s.governorate||'غير محدد') : (s.customer||'غير محدد'));
         const m = parseInt(s.date.slice(5,7),10)-1;
         if (!byKey[key]) byKey[key] = Array(12).fill(0);
         if (m>=0 && m<12) byKey[key][m] += Number(s[valF])||0;
       }
-      const list = Object.entries(byKey).map(([k, arr])=>({ k, arr, tot: arr.reduce((a,b)=>a+b,0) })).sort((a,b)=>b.tot-a.tot);
+      const list = Object.entries(byKey).map(([k, arr])=>({ k, arr, tot: mSel ? (arr[mIdx]||0) : arr.reduce((a,b)=>a+b,0) })).filter(r => !mSel || r.tot > 0).sort((a,b)=>b.tot-a.tot);
       const mSums = Array(12).fill(0); list.forEach(r=>r.arr.forEach((v,i)=>mSums[i]+=v));
-      const grand = mSums.reduce((a,b)=>a+b,0);
-      const rows = list.map(r => [r.k, ...(isCenter?[DB.cityMap[r.k]||'—']:[]), ...r.arr.map(v=>v?fmt(v,0):'—'), fmt(r.tot,0)]);
-      rows.push(['الإجمالي', ...(isCenter?['']:[]), ...mSums.map(v=>fmt(v,0)), fmt(grand,0)]);
+      const grand = mSel ? (mSums[mIdx]||0) : mSums.reduce((a,b)=>a+b,0);
+
+      const pSalesTot = DB.sales.filter(s => s.date && s.date.startsWith(prefix) && (!govFilter || (s.governorate||'')===govFilter)).reduce((a,s)=>a+(Number(s.total)||0), 0);
+      const pColsTot = DB.collections.filter(c => c.date && c.date.startsWith(prefix) && (!govFilter || (c.governorate||'')===govFilter)).reduce((a,c)=>a+(Number(c.amount)||0), 0);
+      const allSalesTot = DB.sales.filter(s => !govFilter || (s.governorate||'')===govFilter).reduce((a,s)=>a+(Number(s.total)||0), 0);
+      const allColsTot = DB.collections.filter(c => !govFilter || (c.governorate||'')===govFilter).reduce((a,c)=>a+(Number(c.amount)||0), 0);
+      const pctTot = pSalesTot > 0 ? ((pColsTot/pSalesTot)*100).toFixed(1) : '0.0';
+
+      const rows = mSel
+        ? list.map(r => [r.k, ...(isCenter?[DB.cityMap[r.k]||'—']:[]), fmt(r.tot,0), grand>0?((r.tot/grand)*100).toFixed(1)+'%':'0%', fmt(r.tot,0)])
+        : list.map(r => [r.k, ...(isCenter?[DB.cityMap[r.k]||'—']:[]), ...r.arr.map(v=>v?fmt(v,0):'—'), fmt(r.tot,0)]);
+      rows.push(mSel
+        ? ['الإجمالي', ...(isCenter?['']:[]), fmt(grand,0), '100%', fmt(grand,0)]
+        : ['الإجمالي', ...(isCenter?['']:[]), ...mSums.map(v=>fmt(v,0)), fmt(grand,0)]);
       const title = isCenter
-        ? `تقرير ${isCol?'تحصيلات':'مبيعات'} المراكز والمناطق (${yr})${govFilter?' — '+govFilter:''}`
-        : (isReg ? `تقرير ${isCol?'تحصيلات':'مبيعات'} المحافظات (${yr})` : `تقرير مبيعات العملاء الشهري (${yr})`);
+        ? `تقرير ${isCol?'تحصيلات':'مبيعات'} المراكز والمناطق (${pLbl})${govFilter?' — '+govFilter:''}`
+        : (isReg ? `تقرير ${isCol?'تحصيلات':'مبيعات'} المحافظات (${pLbl})` : `تقرير مبيعات العملاء الشهري (${yr})`);
       return {
-        fileName: `Bonita-Report-${STATE.reportTab}-${yr}.pdf`, phone: '', landscape: true,
-        title, docNoLabel: 'السنة', docNo: String(yr),
+        fileName: `Bonita-Report-${STATE.reportTab}-${yr}${mSel?'-'+mSel:''}.pdf`, phone: '', landscape: !mSel,
+        title, docNoLabel: 'الفترة', docNo: pLbl,
         subtitle: `العدد: ${list.length} | الإجمالي: ${fmt(grand,0)} ج.م`,
-        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true,
-        textFallback: () => `*${title}*\nالإجمالي: *${fmt(grand,0)} ج.م*`,
-        columns: equalCols([
+        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true, showTaxInfo: false,
+        textFallback: () => `*${title}*\nالمبيعات: ${fmt(pSalesTot,0)} (التراكمي: ${fmt(allSalesTot,0)})\nالتحصيلات: ${fmt(pColsTot,0)} (التراكمي: ${fmt(allColsTot,0)})\nالإجمالي المعروض: *${fmt(grand,0)} ج.م*`,
+        columns: equalCols(mSel ? [
+          { label: isCenter?'المركز / المنطقة':(isReg?'المحافظة':'العميل'), w: isCenter?30:40, align: 'right' },
+          ...(isCenter?[{ label: 'المحافظة', w: 18 }]:[]),
+          { label: MONTHS_AR[mIdx] + ' ' + yr, w: 18, dir: 'ltr' },
+          { label: 'النسبة %', w: 14, dir: 'ltr' },
+          { label: 'الإجمالي', w: 20, dir: 'ltr' },
+        ] : [
           { label: isCenter?'المركز/المنطقة':(isReg?'المحافظة':'العميل'), w: isCenter?14:17, align: 'right' },
           ...(isCenter?[{ label: 'المحافظة', w: 9 }]:[]),
           ...MONTHS_EN.map(m => ({ label: m, w: 6, dir: 'ltr' })),
@@ -5621,8 +5791,10 @@
         ]),
         rows,
         summary: [
-          { label: 'عدد السجلات', value: String(list.length), color: '#334155' },
-          { label: `الإجمالي (${yr})`, value: fmt(grand,0) + ' ج.م', color: '#0f766e' },
+          { label: `إجمالي المبيعات (${pLbl})`, value: fmt(pSalesTot,0), sub: `التراكمي: ${fmt(allSalesTot,0)}`, color: '#0f172a' },
+          { label: `إجمالي التحصيلات (${pLbl})`, value: fmt(pColsTot,0), sub: `التراكمي: ${fmt(allColsTot,0)}`, color: '#059669' },
+          { label: `نسبة التحصيل`, value: `${pctTot}%`, sub: `الفرق: ${fmt(pSalesTot-pColsTot,0)}`, color: '#0f766e' },
+          { label: isCenter?'المراكز النشطة':(isReg?'المحافظات النشطة':'عدد العملاء'), value: String(list.length), sub: govFilter || pLbl, color: '#334155' },
         ]
       };
     }
@@ -5652,9 +5824,9 @@
           ]),
           rows,
           summary: [
-            { label: 'أرباح المبيعات', value: fmt(nt.gross,0), color: '#334155' },
-            { label: 'إجمالي الخصومات', value: '-' + fmt(nt.goodRetProfit + nt.expiredLoss + nt.bonusCost + nt.expenses, 0), color: '#dc2626' },
-            { label: `صافي الربح النهائي (${yr})`, value: fmt(nt.net,0), color: nt.net>=0 ? '#059669' : '#dc2626' }
+            { label: 'أرباح المبيعات (قبل الخصم)', value: fmt(nt.gross,0), sub: `مبيعات ${yr}: ${fmt(nt.yrSales,0)} ج.م`, color: '#334155' },
+            { label: 'إجمالي الخصومات', value: '-' + fmt(nt.goodRetProfit + nt.expiredLoss + nt.bonusCost + nt.expenses, 0), sub: `بونص:${fmt(nt.bonusCost,0)} • سليم:${fmt(nt.goodRetProfit,0)} • هالك:${fmt(nt.expiredLoss,0)} • مصروف:${fmt(nt.expenses,0)}`, color: '#dc2626' },
+            { label: `صافي الربح النهائي (${yr})`, value: fmt(nt.net,0), sub: `هامش صافي الربح: ${nt.yrSales>0?((nt.net/nt.yrSales)*100).toFixed(1):'0.0'}%`, color: nt.net>=0 ? '#059669' : '#dc2626' }
           ]
         };
       }
@@ -5711,20 +5883,25 @@
       };
     }
 
-    // -- Sales Log (filtered) --
+    // -- Sales Log (filtered + FULL cumulative KPIs) --
     if (page === 'sales') {
       const list = getFilteredSales();
       const tot = list.reduce((a,s)=>a+(+s.total||0),0);
+      const scopedAll = filterByRepScope(DB.sales, 'sale');
+      const allTot = scopedAll.reduce((a,s)=>a+(+s.total||0),0);
+      const f = STATE.salesFilter;
+      const pLbl = f.month ? `${MONTHS_AR[+f.month-1]} ${f.year==='all'?'(كل السنوات)':yr}` : (f.year==='all'?'كل السنوات':String(yr));
       const rows = list.map(s => [
         s.date, s.customer, s.city||s.governorate||'—', s.warehouse||'—',
         fmtPct(s.discount), DB.products.map(p=>(s.items[p.key]||0)?`${p.name}:${s.items[p.key]}`:'').filter(Boolean).join('، ') || '—',
         fmt(s.total)
       ]);
+      rows.push(['الإجمالي', `${list.length} فاتورة`, '', '', '', '', fmt(tot)]);
       return {
-        fileName: `Bonita-Sales-${yr}.pdf`, phone: '', landscape: true,
-        title: `سجل المبيعات والفواتير (${STATE.salesFilter.year==='all'?'كل السنوات':yr})`, docNoLabel: 'عدد الفواتير', docNo: String(list.length),
-        subtitle: `الإجمالي: ${fmt(tot)} ج.م`, date: todayStr(), accentLastCol: true, hideSignatures: true,
-        textFallback: () => `*سجل المبيعات — ${DB.meta.companyAr}*\nالعدد: ${list.length} فاتورة\nالإجمالي: *${fmt(tot)} ج.م*`,
+        fileName: `Bonita-Sales-${yr}${f.month?'-'+f.month:''}.pdf`, phone: '', landscape: true,
+        title: `سجل المبيعات والفواتير (${pLbl})`, docNoLabel: 'عدد الفواتير', docNo: String(list.length),
+        subtitle: `الإجمالي المفلتر: ${fmt(tot)} ج.م | التراكمي الكلي: ${fmt(allTot)} ج.م`, date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true, showTaxInfo: false,
+        textFallback: () => `*سجل المبيعات — ${DB.meta.companyAr}*\nالفترة: ${pLbl}\nالعدد: ${list.length} فاتورة\nإجمالي الفترة: *${fmt(tot)} ج.م*\nالتراكمي الكلي: ${fmt(allTot)} ج.م`,
         columns: equalCols([
           { label: 'التاريخ', w: 11, dir: 'ltr' }, { label: 'العميل', w: 17, align: 'right' },
           { label: 'المنطقة', w: 12 }, { label: 'المخزن', w: 9 },
@@ -5732,26 +5909,41 @@
           { label: 'الإجمالي', w: 12, dir: 'ltr' },
         ]),
         rows,
-        summary: [{ label: 'عدد الفواتير', value: String(list.length), color: '#334155' }, { label: 'إجمالي المبيعات (ج.م)', value: fmt(tot), color: '#0f766e' }]
+        summary: [
+          { label: 'عدد الفواتير (المفلترة)', value: String(list.length), sub: `كل السجل: ${scopedAll.length} فاتورة`, color: '#334155' },
+          { label: `إجمالي المبيعات (${pLbl})`, value: fmt(tot,0) + ' ج.م', sub: list.length?`متوسط الفاتورة: ${fmt(tot/list.length,0)}`:'', color: '#0f766e' },
+          { label: 'إجمالي المبيعات التراكمي', value: fmt(allTot,0) + ' ج.م', sub: 'جميع السنوات', color: '#0f172a' },
+        ]
       };
     }
 
-    // -- Collections Log (filtered) --
+    // -- Collections Log (filtered + FULL cumulative KPIs) --
     if (page === 'collections') {
       const list = getFilteredCols();
       const tot = list.reduce((a,c)=>a+(+c.amount||0),0);
+      const scopedAll = filterByRepScope(DB.collections, 'col');
+      const allTot = scopedAll.reduce((a,c)=>a+(+c.amount||0),0);
+      const f = STATE.colFilter;
+      const pLbl = f.month ? `${MONTHS_AR[+f.month-1]} ${f.year==='all'?'(كل السنوات)':yr}` : (f.year==='all'?'كل السنوات':String(yr));
+      const filterDesc = [f.customer && `عميل: ${f.customer}`, f.rep && `مندوب: ${f.rep}`].filter(Boolean).join(' • ');
       const rows = list.map(c => [c.date, c.customer, c.city||c.governorate||'—', c.rep||'—', fmt(c.amount)]);
+      rows.push(['الإجمالي', `${list.length} حركة`, '', '', fmt(tot)]);
       return {
-        fileName: `Bonita-Collections-${yr}.pdf`, phone: '',
-        title: `سجل التحصيلات (${STATE.colFilter.year==='all'?'كل السنوات':yr})`, docNoLabel: 'العدد', docNo: String(list.length),
-        subtitle: `الإجمالي: ${fmt(tot)} ج.م`, date: todayStr(), accentLastCol: true, hideSignatures: true,
-        textFallback: () => `*سجل التحصيلات — ${DB.meta.companyAr}*\nالعدد: ${list.length}\nالإجمالي: *${fmt(tot)} ج.م*`,
+        fileName: `Bonita-Collections-${yr}${f.month?'-'+f.month:''}.pdf`, phone: '',
+        title: `سجل التحصيلات (${pLbl})`, docNoLabel: 'العدد', docNo: String(list.length),
+        subtitle: `${filterDesc ? filterDesc + ' | ' : ''}الإجمالي: ${fmt(tot)} ج.م | التراكمي: ${fmt(allTot)} ج.م`,
+        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true, showTaxInfo: false,
+        textFallback: () => `*سجل التحصيلات — ${DB.meta.companyAr}*\nالفترة: ${pLbl}\nالعدد: ${list.length}\nإجمالي التحصيلات: *${fmt(tot)} ج.م*\nالإجمالي التراكمي: ${fmt(allTot)} ج.م`,
         columns: equalCols([
           { label: 'التاريخ', w: 18, dir: 'ltr' }, { label: 'العميل', w: 30, align: 'right' },
           { label: 'المنطقة', w: 18 }, { label: 'المندوب', w: 14 }, { label: 'المبلغ', w: 20, dir: 'ltr' }
         ]),
         rows,
-        summary: [{ label: 'عدد الحركات', value: String(list.length), color: '#334155' }, { label: 'إجمالي التحصيلات (ج.م)', value: fmt(tot), color: '#059669' }]
+        summary: [
+          { label: 'عدد الحركات (المفلترة)', value: String(list.length), sub: `كل السجل: ${scopedAll.length} حركة`, color: '#334155' },
+          { label: `إجمالي التحصيلات (${pLbl})`, value: fmt(tot,0) + ' ج.م', sub: list.length?`متوسط الحركة: ${fmt(tot/list.length,0)}`:'', color: '#059669' },
+          { label: 'إجمالي التحصيلات التراكمي', value: fmt(allTot,0) + ' ج.م', sub: 'جميع السنوات', color: '#0f172a' },
+        ]
       };
     }
 
@@ -5865,21 +6057,36 @@
       };
     }
 
-    // -- Reports -> Reps PDF --
+    // -- Reports -> Reps PDF (full KPIs matching screen!) --
     if (page === 'reports' && STATE.reportTab === 'reps') {
       const repSel = STATE.reportRep || 'all';
       const mSel = STATE.reportMonth || '';
-      const rSales = DB.sales.filter(s => s.date && s.date.startsWith(yr+'-'+mSel) && (repSel==='all' || (s.rep||s.warehouse)===repSel));
-      const rCols = DB.collections.filter(c => c.date && c.date.startsWith(yr+'-'+mSel) && (repSel==='all' || c.rep===repSel));
-      const totS = rSales.reduce((a,s)=>a+(+s.total||0),0), totC = rCols.reduce((a,c)=>a+(+c.amount||0),0);
+      const periodMatch = (d) => d && d.startsWith(yr + '-' + mSel);
+      const repMatch = (row, isSale) => repSel==='all' || (row.rep || (isSale && DB.reps.some(x=>x.name===row.warehouse) ? row.warehouse : '')) === repSel;
+      const rSales = DB.sales.filter(s => periodMatch(s.date) && repMatch(s, true));
+      const rCols = DB.collections.filter(c => periodMatch(c.date) && repMatch(c, false));
+      const rRets = ensureReturns().filter(r => periodMatch(r.date) && repMatch(r, true));
+      const rExps = DB.expenses.filter(e => periodMatch(e.date) && (repSel==='all' ? !!e.rep : e.rep===repSel));
+      const totS = rSales.reduce((a,s)=>a+(+s.total||0),0);
+      const totC = rCols.reduce((a,c)=>a+(+c.amount||0),0);
+      const totR = rRets.reduce((a,r)=>a+(+r.total||0),0);
+      const totE = rExps.reduce((a,e)=>a+(+e.amount||0),0);
+      const mTitle = mSel ? `${MONTHS_AR[+mSel-1]} ${yr}` : `سنة ${yr}`;
       const rows = rSales.map(s => [s.date, s.customer, s.city||s.governorate||'—', s.rep||s.warehouse||'—', fmt(s.total,0)]);
+      rows.push(['الإجمالي', `${rSales.length} فاتورة`, '', '', fmt(totS,0)]);
       return {
         fileName: `Bonita-Rep-${repSel}-${yr}${mSel?'-'+mSel:''}.pdf`, phone: '', landscape: true,
-        title: `تقرير المندوب: ${repSel==='all'?'جميع المناديب':repSel} (${mSel?MONTHS_AR[+mSel-1]+' ':''}${yr})`,
-        docNoLabel: 'الفواتير', docNo: String(rSales.length), date: todayStr(), accentLastCol: true, hideSignatures: true,
-        textFallback: () => `*تقرير المندوب: ${repSel==='all'?'الكل':repSel}*\nالمبيعات: ${fmt(totS,0)}\nالتحصيلات: ${fmt(totC,0)}\nالمديونية: *${fmt(totS-totC,0)} ج.م*`,
+        title: `تقرير المندوب: ${repSel==='all'?'جميع المناديب':repSel} — ${mTitle}`,
+        docNoLabel: 'الفواتير', docNo: String(rSales.length), date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true, showTaxInfo: false,
+        textFallback: () => `*تقرير المندوب: ${repSel==='all'?'الكل':repSel} (${mTitle})*\nالمبيعات: ${fmt(totS,0)}\nالتحصيلات: ${fmt(totC,0)}\nالمرتجعات: ${fmt(totR,0)}\nالمصروفات: ${fmt(totE,0)}\nالمتبقي: *${fmt(totS-totC-totR,0)} ج.م*`,
         columns: equalCols([{label:'التاريخ',w:14,dir:'ltr'},{label:'العميل',w:30,align:'right'},{label:'المنطقة',w:20},{label:'المندوب',w:16},{label:'الإجمالي',w:20,dir:'ltr'}]),
-        rows, summary: [{label:'المبيعات',value:fmt(totS,0)},{label:'التحصيلات',value:fmt(totC,0),color:'#059669'},{label:'المتبقي',value:fmt(totS-totC,0),color:'#0f766e'}]
+        rows,
+        summary: [
+          { label: 'إجمالي المبيعات', value: fmt(totS,0), sub: `${rSales.length} فاتورة`, color: '#0f172a' },
+          { label: 'إجمالي التحصيلات', value: fmt(totC,0), sub: `${rCols.length} حركة`, color: '#059669' },
+          { label: 'المتبقي / المديونية', value: fmt(totS-totC-totR,0), sub: totR>0?`بعد مرتجعات: ${fmt(totR,0)} (${rRets.length})`:'مبيعات − تحصيلات', color: (totS-totC-totR)>0?'#d97706':'#059669' },
+          { label: 'مصروفات المناديب', value: fmt(totE,0), sub: repSel!=='all'?`العهدة الحالية: ${fmt(getRepCustody(repSel).custody,0)}`:'كل المناديب', color: '#dc2626' },
+        ]
       };
     }
 
@@ -5966,12 +6173,18 @@
       ? 'على الموبايل: هيفتح قائمة المشاركة مباشرة ← اختار <strong>WhatsApp</strong> ← هيتبعت ملف <strong>PDF</strong> جاهز للطباعة!'
       : 'على الكمبيوتر: هينزّل ملف <strong>PDF</strong> جاهز للطباعة ويفتحلك واتساب مباشرة تسحبه وترسله في ثانية!';
     const orientTxt = doc.landscape ? 'A4 عرضي (Landscape)' : 'A4 طولي (Portrait)';
+    const showTaxToggle = (kind === 'tax' || kind === 'sale');
     openModal('إرسال PDF عبر واتساب', `
       <div class="grid" style="gap:12px;">
         <div style="padding:12px;border-radius:10px;background:rgba(22,163,74,0.1);font-size:13px;">
           <div class="fw-700" style="margin-bottom:4px;">📄 ${esc(doc.title)}${doc.customer ? ' — ' + esc(doc.customer) : ''}</div>
           <div class="fs-12 muted">${orientTxt} • ${previewHint}</div>
         </div>
+        ${showTaxToggle ? `
+        <label class="row-flex" style="gap:8px;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--background);font-size:13px;cursor:pointer;">
+          <input type="checkbox" id="wa_pdf_show_tax" ${doc.showTaxInfo?'checked':''} onchange="if(_ACTIVE_WA_DOC)_ACTIVE_WA_DOC.showTaxInfo=this.checked;" />
+          <span>إظهار <strong>السجل التجاري والبطاقة الضريبية</strong> (فاتورة ضريبية رسمية)</span>
+        </label>` : ''}
         <div class="field">
           <label>رقم واتساب المستلم (اختياري — لو فاضي تختار جهة الاتصال من واتساب)</label>
           <input id="wa_pdf_phone" class="ltr" value="${esc(doc.phone||'')}" placeholder="010xxxxxxxx" />
