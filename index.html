@@ -4904,7 +4904,21 @@
   // 11. BACKUP & EXPORT
   // =========================================================================
   function viewBackup() {
+    const _retLen = ensureReturns().length;
+    const _audLen = ensureAuditLog().length;
     return `
+      <div class="card" style="margin-bottom:14px;border-color:rgba(5,150,105,0.4);background:rgba(16,185,129,0.05);">
+        <div class="row-flex between" style="flex-wrap:wrap;gap:12px;">
+          <div>
+            <h2 class="card-title" style="margin:0 0 4px;color:#059669;">📊 تصدير ملف Excel كامل (.xlsx) — كل البيانات في ملف واحد</h2>
+            <div class="fs-12 muted">ينزّلك ملف إكسيل واحد مرتّب بـ <strong>13 شيت عربي من اليمين لليسار (RTL)</strong> شامل: الملخص، المبيعات (${DB.sales.length})، التحصيلات (${DB.collections.length})، المرتجعات (${_retLen})، المصروفات (${DB.expenses.length})، العهد (${DB.handovers.length})، أرصدة العملاء (${DB.customers.length})، الجرد والمخازن، حركات المخزون، المناديب والعمولات، الأسعار والتكاليف، أرصدة البداية، وسجل المراقبة (${_audLen}).</div>
+          </div>
+          <div class="row-flex" style="gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-primary" style="background:#059669;border-color:#059669;padding:12px 18px;" onclick="exportFullExcelWorkbook(false)">⬇️ تحميل ملف Excel كامل</button>
+            <button class="btn btn-wa" style="padding:12px 16px;" onclick="exportFullExcelWorkbook(true)">📲 حفظ / مشاركة واتساب</button>
+          </div>
+        </div>
+      </div>
       <div class="grid grid-2">
         <div class="card">
           <h2 class="card-title" style="margin-bottom:8px;">النسخ الاحتياطي (JSON)</h2>
@@ -4945,6 +4959,463 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   }
+
+  // =========================================================================
+  // V17: PURE-JS MULTI-SHEET RTL EXCEL (.xlsx) EXPORTER (Zero CDN / Offline)
+  // =========================================================================
+  const _CRC32_TBL = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+  function bpCrc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = _CRC32_TBL[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function bpMakeStoreZip(entries) {
+    const enc = new TextEncoder();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const e of entries) {
+      const nameB = enc.encode(e.name);
+      const dataB = (e.data instanceof Uint8Array) ? e.data : enc.encode(String(e.data));
+      const crc = bpCrc32(dataB);
+      const lh = new Uint8Array(30 + nameB.length);
+      const dv = new DataView(lh.buffer);
+      dv.setUint32(0, 0x04034b50, true);
+      dv.setUint16(4, 20, true);
+      dv.setUint16(6, 0x0800, true); // UTF-8 flag
+      dv.setUint16(8, 0, true);      // STORE (no compression)
+      dv.setUint16(10, 0, true);
+      dv.setUint16(12, 0x5421, true);
+      dv.setUint32(14, crc, true);
+      dv.setUint32(18, dataB.length, true);
+      dv.setUint32(22, dataB.length, true);
+      dv.setUint16(26, nameB.length, true);
+      dv.setUint16(28, 0, true);
+      lh.set(nameB, 30);
+      parts.push(lh, dataB);
+
+      const ch = new Uint8Array(46 + nameB.length);
+      const cv = new DataView(ch.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, 0, true);
+      cv.setUint16(14, 0x5421, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, dataB.length, true);
+      cv.setUint32(24, dataB.length, true);
+      cv.setUint16(28, nameB.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      ch.set(nameB, 46);
+      central.push(ch);
+
+      offset += lh.length + dataB.length;
+    }
+    const cdSize = central.reduce((a, b) => a + b.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+    return new Blob([...parts, ...central, eocd], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+  }
+  function bpXmlEsc(v) {
+    return String(v ?? '')
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  function bpColLetter(idx) {
+    let n = idx + 1, s = '';
+    while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  }
+  function bpSafeSheetName(name, used) {
+    let clean = String(name || 'Sheet').replace(/[\\\/\?\*\[\]:]/g, ' ').trim().slice(0, 31) || 'Sheet';
+    let cand = clean, n = 2;
+    while (used.has(cand)) { const suf = ` ${n++}`; cand = clean.slice(0, 31 - suf.length) + suf; }
+    used.add(cand);
+    return cand;
+  }
+  function bpBuildWorksheetXml(headers, rows, opts = {}) {
+    const colCount = headers.length;
+    const widths = headers.map((h, ci) => {
+      let maxLen = String(h || '').length;
+      for (let ri = 0; ri < Math.min(rows.length, 250); ri++) {
+        const l = String((rows[ri] && rows[ri][ci]) ?? '').length;
+        if (l > maxLen) maxLen = l;
+      }
+      return Math.min(42, Math.max(10, Math.round(maxLen * 1.15 + 3)));
+    });
+    const colsXml = `<cols>${widths.map((w, i) => `<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join('')}</cols>`;
+    const cellXml = (val, rNum, cIdx, styleId) => {
+      const ref = bpColLetter(cIdx) + rNum;
+      if (val === null || val === undefined || val === '') return `<c r="${ref}" s="${styleId}"/>`;
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        return `<c r="${ref}" s="${styleId}"><v>${val}</v></c>`;
+      }
+      return `<c r="${ref}" t="inlineStr" s="${styleId}"><is><t xml:space="preserve">${bpXmlEsc(val)}</t></is></c>`;
+    };
+    const hdrCells = headers.map((h, ci) => cellXml(h, 1, ci, 1)).join('');
+    const bodyLines = [`<row r="1" ht="24" customHeight="1">${hdrCells}</row>`];
+    const hasTotal = !!opts.hasTotalRow;
+    rows.forEach((row, idx) => {
+      const rNum = idx + 2;
+      const isTot = hasTotal && idx === rows.length - 1;
+      const cells = headers.map((_, ci) => {
+        const v = row[ci];
+        const isNum = typeof v === 'number' && Number.isFinite(v);
+        const st = isTot ? (isNum ? 4 : 3) : (isNum ? 2 : 0);
+        return cellXml(v, rNum, ci, st);
+      }).join('');
+      bodyLines.push(`<row r="${rNum}">${cells}</row>`);
+    });
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+      + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+      + `<sheetViews><sheetView rightToLeft="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+      + colsXml
+      + `<sheetData>${bodyLines.join('')}</sheetData>`
+      + `</worksheet>`;
+  }
+  function bpBuildXlsxBlob(sheets) {
+    const used = new Set();
+    const safeSheets = sheets.map((sh, i) => ({ ...sh, safeName: bpSafeSheetName(sh.name, used), id: i + 1 }));
+    const entries = [
+      {
+        name: '[Content_Types].xml',
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+          + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
+          + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>`
+          + `<Default Extension="xml" ContentType="application/xml"/>`
+          + `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`
+          + `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`
+          + safeSheets.map(s => `<Override PartName="/xl/worksheets/sheet${s.id}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')
+          + `</Types>`
+      },
+      {
+        name: '_rels/.rels',
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+          + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+          + `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>`
+          + `</Relationships>`
+      },
+      {
+        name: 'xl/workbook.xml',
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+          + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`
+          + `<sheets>${safeSheets.map(s => `<sheet name="${bpXmlEsc(s.safeName)}" sheetId="${s.id}" r:id="rId${s.id}"/>`).join('')}</sheets>`
+          + `</workbook>`
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+          + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+          + safeSheets.map(s => `<Relationship Id="rId${s.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${s.id}.xml"/>`).join('')
+          + `<Relationship Id="rId${safeSheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
+          + `</Relationships>`
+      },
+      {
+        name: 'xl/styles.xml',
+        data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`
+          + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`
+          + `<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.##"/></numFmts>`
+          + `<fonts count="3">`
+          + `<font><sz val="11"/><name val="Segoe UI"/></font>`
+          + `<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Segoe UI"/></font>`
+          + `<font><b/><sz val="11"/><color rgb="FF0F766E"/><name val="Segoe UI"/></font>`
+          + `</fonts>`
+          + `<fills count="4">`
+          + `<fill><patternFill patternType="none"/></fill>`
+          + `<fill><patternFill patternType="gray125"/></fill>`
+          + `<fill><patternFill patternType="solid"><fgColor rgb="FF0F766E"/></patternFill></fill>`
+          + `<fill><patternFill patternType="solid"><fgColor rgb="FFE6F7F4"/></patternFill></fill>`
+          + `</fills>`
+          + `<borders count="2">`
+          + `<border><left/><right/><top/><bottom/><diagonal/></border>`
+          + `<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>`
+          + `</borders>`
+          + `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
+          + `<cellXfs count="5">`
+          + `<xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+          + `<xf numFmtId="0" fontId="1" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+          + `<xf numFmtId="164" fontId="0" fillId="0" borderId="1" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+          + `<xf numFmtId="0" fontId="2" fillId="3" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>`
+          + `<xf numFmtId="164" fontId="2" fillId="3" borderId="1" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>`
+          + `</cellXfs>`
+          + `</styleSheet>`
+      }
+    ];
+    safeSheets.forEach(s => {
+      entries.push({
+        name: `xl/worksheets/sheet${s.id}.xml`,
+        data: bpBuildWorksheetXml(s.headers, s.rows, s.opts || {})
+      });
+    });
+    return bpMakeStoreZip(entries);
+  }
+  function bpRound2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+  function buildFullExcelSheets() {
+    const prods = DB.products || [];
+    const rets = ensureReturns();
+    const ob = ensureOpeningBalances();
+    const { main, byWh } = computeStock();
+    const invProf = computeInventoryProfit();
+    const whNames = Object.keys(byWh || {}).filter(w => w !== 'الرئيسي');
+    const allCustNames = getAllCustomerNames();
+    const totSales = DB.sales.reduce((a, s) => a + (Number(s.total) || 0), 0);
+    const totCols = DB.collections.reduce((a, c) => a + (Number(c.amount) || 0), 0);
+    const totRets = rets.reduce((a, r) => a + (Number(r.total) || 0), 0);
+    const totExps = DB.expenses.reduce((a, e) => a + (Number(e.amount) || 0), 0);
+    const totHovs = DB.handovers.reduce((a, h) => a + (Number(h.amount) || 0), 0);
+    const yr = STATE.year;
+    const netYr = computeYearNetProfitSummary(yr).totals;
+
+    // 1. Summary
+    const sSummary = {
+      name: 'ملخص عام',
+      headers: ['البند', 'القيمة', 'ملاحظات'],
+      rows: [
+        ['اسم الشركة', DB.meta.companyAr || 'بونيتا فارم', DB.meta.company || 'Bonita Pharm'],
+        ['تاريخ التصدير', todayStr(), `السنة المختارة بالبرنامج: ${yr}`],
+        ['إجمالي المبيعات (كل السنوات)', bpRound2(totSales), `${DB.sales.length} فاتورة`],
+        ['إجمالي التحصيلات (كل السنوات)', bpRound2(totCols), `${DB.collections.length} حركة`],
+        ['إجمالي المرتجعات والهالك (كل السنوات)', bpRound2(totRets), `${rets.length} حركة`],
+        ['صافي مديونية السوق التقديرية', bpRound2(totSales - totCols - totRets), 'مبيعات − تحصيلات − مرتجعات'],
+        ['إجمالي المصروفات (كل السنوات)', bpRound2(totExps), `${DB.expenses.length} مصروف`],
+        ['إجمالي تسليمات العهدة', bpRound2(totHovs), `${DB.handovers.length} تسليم`],
+        [`صافي ربح سنة ${yr} الحقيقي`, bpRound2(netYr.net), `أرباح المبيعات قبل الخصم: ${bpRound2(netYr.gross)}`],
+        ['أرباح المخزون الحالي المتوقعة', bpRound2(invProf.total), `معامل صافي الربح: ${DB.meta.profitFactor}`],
+        ['رصيد الخزنة الافتتاحي', bpRound2(ob.safeBalance || 0), 'أرصدة بداية المدة'],
+        ['عدد العملاء / المخازن', allCustNames.length, ''],
+        ['عدد الأصناف', prods.length, ''],
+        ['عدد المناديب', DB.reps.length, ''],
+        ['عدد المحافظات / المراكز', `${DB.governorates.length} / ${DB.cities.length}`, ''],
+      ]
+    };
+
+    // 2. Sales
+    const salesSorted = [...DB.sales].sort((a,b) => (b.date||'').localeCompare(a.date||'') || String(b.id).localeCompare(String(a.id)));
+    const sSales = {
+      name: 'المبيعات',
+      headers: ['#', 'التاريخ', 'رقم الفاتورة', 'العميل', 'المدينة / المركز', 'المحافظة', 'المخزن', 'المندوب', 'الخصم %', 'خصم نقدي %', ...prods.map(p=>p.name), ...prods.map(p=>`بونص ${p.name}`), 'الإجمالي (ج.م)'],
+      rows: salesSorted.map(s => [
+        String(s.id ?? ''), s.date || '', s.invoiceNo || '', s.customer || '', s.city || '', s.governorate || '',
+        s.warehouse || '', s.rep || '', bpRound2((Number(s.discount)||0)*100), bpRound2((Number(s.cashDiscount)||0)*100),
+        ...prods.map(p => Number((s.items||{})[p.key]) || 0),
+        ...prods.map(p => Number((s.bonuses||{})[p.key]) || 0),
+        bpRound2(s.total)
+      ])
+    };
+    sSales.rows.push(['الإجمالي', `${salesSorted.length} فاتورة`, '', '', '', '', '', '', '', '',
+      ...prods.map(p => salesSorted.reduce((a,s)=>a+(Number((s.items||{})[p.key])||0),0)),
+      ...prods.map(p => salesSorted.reduce((a,s)=>a+(Number((s.bonuses||{})[p.key])||0),0)),
+      bpRound2(totSales)
+    ]);
+    sSales.opts = { hasTotalRow: true };
+
+    // 3. Collections
+    const colsSorted = [...DB.collections].sort((a,b) => (b.date||'').localeCompare(a.date||'') || String(b.id).localeCompare(String(a.id)));
+    const sCols = {
+      name: 'التحصيلات',
+      headers: ['#', 'التاريخ', 'العميل', 'المدينة / المركز', 'المحافظة', 'المندوب', 'رقم الفاتورة', 'المبلغ (ج.م)'],
+      rows: colsSorted.map(c => [String(c.id ?? ''), c.date || '', c.customer || '', c.city || '', c.governorate || '', c.rep || '', c.invoiceNo || '', bpRound2(c.amount)]),
+      opts: { hasTotalRow: true }
+    };
+    sCols.rows.push(['الإجمالي', `${colsSorted.length} حركة`, '', '', '', '', '', bpRound2(totCols)]);
+
+    // 4. Returns & Expired
+    const retsSorted = [...rets].sort((a,b) => (b.date||'').localeCompare(a.date||''));
+    const sRets = {
+      name: 'المرتجعات والهالك',
+      headers: ['#', 'التاريخ', 'العميل', 'المدينة', 'المحافظة', 'المندوب', 'الحالة', 'المخزن المعاد إليه', 'الأصناف والكميات', 'السبب', 'التشغيلة', 'الصلاحية', 'القيمة المخصومة (ج.م)', 'خسارة التكلفة (ج.م)', 'ملاحظات'],
+      rows: retsSorted.map(r => [
+        String(r.id ?? ''), r.date || '', r.customer || '', r.city || '', r.governorate || '', r.rep || '',
+        r.condition === 'good' ? 'سليم للمخزن' : 'هالك / إكسباير',
+        r.condition === 'good' ? (r.warehouse || 'الرئيسي') : 'لا يُعاد للمخزن',
+        prods.map(p => ((r.items||{})[p.key]||0) ? `${p.name}:${r.items[p.key]}` : '').filter(Boolean).join('، '),
+        r.reason || '', r.batch || '', r.expiry || '', bpRound2(r.total), bpRound2(r.costTotal), r.notes || ''
+      ]),
+      opts: { hasTotalRow: true }
+    };
+    sRets.rows.push(['الإجمالي', `${retsSorted.length} حركة`, '', '', '', '', '', '', '', '', '', '',
+      bpRound2(totRets), bpRound2(retsSorted.reduce((a,r)=>a+(Number(r.costTotal)||0),0)), '']);
+
+    // 5. Expenses
+    const expSorted = [...DB.expenses].sort((a,b) => (b.date||'').localeCompare(a.date||''));
+    const sExp = {
+      name: 'المصروفات',
+      headers: ['#', 'التاريخ', 'البيان', 'المندوب', 'المبلغ (ج.م)'],
+      rows: expSorted.map(e => [String(e.id ?? ''), e.date || '', e.description || '', e.rep || 'الشركة', bpRound2(e.amount)]),
+      opts: { hasTotalRow: true }
+    };
+    sExp.rows.push(['الإجمالي', `${expSorted.length} بند`, '', '', bpRound2(totExps)]);
+
+    // 6. Handovers
+    const hovSorted = [...DB.handovers].sort((a,b) => (b.date||'').localeCompare(a.date||''));
+    const sHov = {
+      name: 'تسليم عهدة المناديب',
+      headers: ['#', 'التاريخ', 'المندوب', 'المحافظة', 'المبلغ المسلّم (ج.م)'],
+      rows: hovSorted.map(h => [String(h.id ?? ''), h.date || '', h.rep || '', h.governorate || '', bpRound2(h.amount)]),
+      opts: { hasTotalRow: true }
+    };
+    sHov.rows.push(['الإجمالي', `${hovSorted.length} حركة`, '', '', bpRound2(totHovs)]);
+
+    // 7. Customer Balances
+    const cRows = allCustNames.map(n => {
+      const m = DB.customers.find(c => c.name === n) || {};
+      const b = getCustomerBalance(n);
+      return [n, m.isWarehouse ? 'مخزن' : 'صيدلية', m.governorate || '', m.city || '', bpRound2((Number(m.discount)||0)*100), bpRound2((Number(m.cashDiscount)||0)*100),
+        bpRound2(b.opening), bpRound2(b.sales), bpRound2(b.cols), bpRound2(b.returns), bpRound2(b.balance)];
+    }).sort((a, b) => b[10] - a[10]);
+    const sCust = {
+      name: 'أرصدة العملاء',
+      headers: ['العميل / المخزن', 'النوع', 'المحافظة', 'المركز', 'الخصم %', 'خصم نقدي %', 'رصيد بداية المدة', 'إجمالي المبيعات', 'إجمالي التحصيلات', 'المرتجعات', 'المديونية الحالية'],
+      rows: [...cRows, ['الإجمالي', `${cRows.length} عميل`, '', '', '', '',
+        bpRound2(cRows.reduce((a,r)=>a+r[6],0)), bpRound2(cRows.reduce((a,r)=>a+r[7],0)),
+        bpRound2(cRows.reduce((a,r)=>a+r[8],0)), bpRound2(cRows.reduce((a,r)=>a+r[9],0)),
+        bpRound2(cRows.reduce((a,r)=>a+r[10],0))]],
+      opts: { hasTotalRow: true }
+    };
+
+    // 8. Inventory & Warehouses
+    const sInv = {
+      name: 'الجرد والمخازن',
+      headers: ['الصنف', 'الكود', 'المخزن الرئيسي', ...whNames, 'إجمالي العبوات', 'آخر سعر', 'آخر تكلفة', 'ربح المخزون الرئيسي'],
+      rows: prods.map(p => {
+        const info = invProf.byProd[p.key] || { stock: main[p.key]||0, latestPrice: 0, latestCost: 0, profit: 0 };
+        const subVals = whNames.map(w => Number((byWh[w]||{})[p.key]) || 0);
+        const totU = (Number(main[p.key]) || 0) + subVals.reduce((a,b)=>a+b, 0);
+        return [p.name, p.key, Number(main[p.key])||0, ...subVals, totU, bpRound2(info.latestPrice), bpRound2(info.latestCost), bpRound2(info.profit)];
+      }),
+      opts: { hasTotalRow: true }
+    };
+    sInv.rows.push(['الإجمالي', `${prods.length} صنف`,
+      prods.reduce((a,p)=>a+(Number(main[p.key])||0),0),
+      ...whNames.map(w => prods.reduce((a,p)=>a+(Number((byWh[w]||{})[p.key])||0),0)),
+      prods.reduce((a,p)=>a+(Number(main[p.key])||0)+whNames.reduce((x,w)=>x+(Number((byWh[w]||{})[p.key])||0),0),0),
+      '', '', bpRound2(invProf.total)
+    ]);
+
+    // 9. Stock Movements
+    const smAll = [];
+    ['manufactured','repDeliveries','samples'].forEach(t => {
+      const lbl = t==='manufactured'?'وارد تصنيع':(t==='repDeliveries'?'تسليم لمندوب':'صرف عينات');
+      (DB.stockMovements[t] || []).forEach(r => {
+        smAll.push([r.date || '', lbl, r.rep || 'الرئيسي', prods.map(p=>((r.items||{})[p.key]||0)?`${p.name}:${r.items[p.key]}`:'').filter(Boolean).join('، '), r.notes || '']);
+      });
+    });
+    smAll.sort((a,b) => (b[0]||'').localeCompare(a[0]||''));
+    const sSM = {
+      name: 'حركات المخزون',
+      headers: ['التاريخ', 'نوع الحركة', 'المخزن / المندوب', 'الأصناف والكميات', 'ملاحظات'],
+      rows: smAll
+    };
+
+    // 10. Reps & Commissions
+    const rRows = (DB.reps || []).map(r => {
+      const cust = getRepCustody(r.name);
+      const cm = computeRepCommission(r, yr, '');
+      return [r.name, r.governorate || '', r.phone || '', bpRound2(r.target || 0), bpRound2(r.commissionPct || 0),
+        cm.basisLabel, bpRound2(cm.repSales), bpRound2(cm.repCols), bpRound2(cm.commission),
+        bpRound2(cust.col), bpRound2(cust.exp), bpRound2(cust.hov), bpRound2(cust.custody)];
+    });
+    const sReps = {
+      name: 'المناديب والعمولات',
+      headers: ['المندوب', 'المحافظة / الخط', 'الموبايل', 'الهدف الشهري', 'العمولة %', 'الأساس', `مبيعات ${yr}`, `تحصيلات ${yr}`, `عمولة ${yr}`, 'إجمالي التحصيلات', 'إجمالي المصروفات', 'تسليمات العهدة', 'العهدة الحالية'],
+      rows: rRows
+    };
+
+    // 11. Price & Cost History
+    const pcRows = [];
+    [...(DB.priceHistory||[])].sort((a,b)=>(b.date||'').localeCompare(a.date||'')).forEach(r => {
+      pcRows.push(['سعر جمهور', r.date || '', ...prods.map(p => (r.prices||{})[p.key] ? bpRound2(r.prices[p.key]) : '')]);
+    });
+    [...(DB.costHistory||[])].sort((a,b)=>(b.date||'').localeCompare(a.date||'')).forEach(r => {
+      pcRows.push(['تكلفة تصنيع', r.date || '', ...prods.map(p => (r.costs||{})[p.key] ? bpRound2(r.costs[p.key]) : '')]);
+    });
+    const sPC = {
+      name: 'الأسعار والتكاليف',
+      headers: ['النوع', 'تاريخ السريان', ...prods.map(p => p.name)],
+      rows: pcRows
+    };
+
+    // 12. Opening Balances
+    const obRows = [
+      ['الخزنة', 'رصيد بداية المدة للخزنة (ج.م)', bpRound2(ob.safeBalance || 0)],
+      ...prods.map(p => ['المخزن الرئيسي', p.name, Number((ob.mainStock||{})[p.key]) || 0]),
+      ...Object.entries(ob.customers || {}).filter(([,v])=>Number(v)!==0).map(([k,v]) => ['مديونية عميل افتتاحية', k, bpRound2(v)]),
+      ...Object.entries(ob.repCash || {}).filter(([,v])=>Number(v)!==0).map(([k,v]) => ['عهدة نقدية لمندوب', k, bpRound2(v)]),
+    ];
+    const sOB = {
+      name: 'أرصدة بداية المدة',
+      headers: ['القسم', 'البيان / الاسم', 'الرصيد الافتتاحي'],
+      rows: obRows
+    };
+
+    // 13. Audit Log
+    const sAud = {
+      name: 'سجل المراقبة',
+      headers: ['التاريخ', 'الوقت', 'المستخدم', 'الدور', 'الإجراء', 'القسم', 'الملخص', 'التفاصيل (قبل / بعد)'],
+      rows: [...ensureAuditLog()].sort((a,b)=>(b.ts||'').localeCompare(a.ts||'')).map(r => [
+        r.date || '', r.time || '', r.user || '', roleLabelAr(r.role), r.action || '', r.section || '', r.summary || '', r.details || ''
+      ])
+    };
+
+    return [sSummary, sSales, sCols, sRets, sExp, sHov, sCust, sInv, sSM, sReps, sPC, sOB, sAud];
+  }
+  async function exportFullExcelWorkbook(preferShare = false) {
+    try {
+      const sheets = buildFullExcelSheets();
+      const blob = bpBuildXlsxBlob(sheets);
+      const fileName = `Bonita-Pharm-Full-${todayStr()}.xlsx`;
+      if (preferShare && typeof navigator !== 'undefined' && navigator.canShare) {
+        const file = new File([blob], fileName, { type: blob.type });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: `نسخة Excel كاملة — ${DB.meta.companyAr}`,
+            text: `ملف Excel كامل لكل بيانات بونيتا فارم بتاريخ ${todayStr()} (13 شيت)`
+          });
+          toast('تمت مشاركة ملف Excel بنجاح ✓');
+          return;
+        }
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast(`تم تحميل ملف Excel كامل (${sheets.length} شيت) ✓`);
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      toast('تعذر إنشاء ملف Excel: ' + (err && err.message ? err.message : err));
+    }
+  }
+
   function exportBackupJSON() {
     downloadFile(`bonita_pharm_backup_${todayStr()}.json`, JSON.stringify(DB), 'application/json');
     toast('تم تحميل النسخة الاحتياطية');
