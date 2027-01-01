@@ -868,7 +868,7 @@
   let DB = null;
   let STATE = {
     view: 'dashboard',
-    year: 2026,
+    year: (()=>{ try { const s = parseInt(localStorage.getItem('bp_selected_year'), 10); if (s >= 2020 && s <= 2100) return s; } catch(e){} return new Date().getFullYear(); })(),
     salesFilter: { q: '', month: '', customer: '', warehouse: '', gov: '', page: 1, perPage: 30 },
     colFilter: { q: '', month: '', customer: '', rep: '', page: 1, perPage: 30 },
     expTab: 'expenses',
@@ -885,11 +885,13 @@
     pmProduct: '',
     pmMode: 'all',
     pmMonth: '',
-    pmYear: 2026,
+    pmYear: new Date().getFullYear(),
     pmSearch: '',
     openingTab: 'main',
     invPrintMode: 'tax',
     retFilter: { q: '', month: '', condition: '', warehouse: '', customer: '', rep: '', allYears: false },
+    auditFilter: { q: '', section: '', action: '', user: '' },
+    cmp: { mode: 'gov', a: '', b: '', month: '', yearA: 2025, monthA: '01', yearB: new Date().getFullYear(), monthB: '01' },
     usersList: [],
     reportMetric: 'sales',
     adminTab: 'reps',
@@ -1004,9 +1006,11 @@
       case 'profits': return can('costs_profits');
       case 'manufacturing': return can('costs_profits');
       case 'reports': return can('rep_reports') || can('other_reps_regions');
+      case 'compare': return can('other_reps_regions');
       case 'opening': return can('opening_balances');
       case 'admin': return false;
       case 'users': return false;
+      case 'audit': return false;
       case 'backup': return false;
       case 'sync': return true;
       default: return true;
@@ -1517,6 +1521,192 @@
     if (!ob.repCash) ob.repCash = {};
     return ob;
   }
+  // =========================================================================
+  // V15 HELPERS: #4 Audit Log + #5 Rep Targets & Auto Commissions
+  // =========================================================================
+  const AUDIT_MAX_ITEMS = 500;
+  function ensureAuditLog() {
+    if (!Array.isArray(DB.auditLog)) DB.auditLog = [];
+    return DB.auditLog;
+  }
+  function getActorInfo() {
+    if (typeof USER_PROFILE !== 'undefined' && USER_PROFILE) {
+      const lbl = USER_PROFILE.display_name || USER_PROFILE.rep_name || (USER_PROFILE.email || '').split('@')[0] || 'مستخدم';
+      return {
+        email: USER_PROFILE.email || '',
+        name: lbl,
+        role: USER_PROFILE.role || 'staff',
+      };
+    }
+    return { email: 'local@device', name: 'المالك (محلي)', role: 'admin' };
+  }
+  function roleLabelAr(role) {
+    if (role === 'admin') return 'أدمن';
+    if (role === 'warehouse') return 'أمين مخزن';
+    if (role === 'rep') return 'مندوب';
+    return 'موظف';
+  }
+  function logAudit(action, section, summary, details = '') {
+    try {
+      const arr = ensureAuditLog();
+      const actor = getActorInfo();
+      const now = new Date();
+      const rec = {
+        id: 'aud_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+        ts: now.toISOString(),
+        date: todayStr(),
+        time: `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`,
+        user: actor.name,
+        email: actor.email,
+        role: actor.role,
+        action,   // 'إضافة' | 'تعديل' | 'حذف'
+        section,  // 'فاتورة مبيعات' | 'تحصيل' | ...
+        summary: String(summary || '').slice(0, 260),
+        details: String(details || '').slice(0, 420),
+      };
+      arr.unshift(rec);
+      enqueueSync('auditLog', rec.id, rec, false);
+      if (arr.length > AUDIT_MAX_ITEMS) {
+        const extra = arr.splice(AUDIT_MAX_ITEMS);
+        extra.forEach(old => { if (old && old.id) enqueueSync('auditLog', old.id, null, true); });
+      }
+    } catch (e) { /* never block business action if audit fails */ }
+  }
+  function summarizeItemsBrief(items) {
+    if (!items || typeof items !== 'object') return '—';
+    return Object.entries(items).filter(([,v]) => Number(v) > 0).map(([k,v]) => `${prodName(k)}:${v}`).join('، ') || '—';
+  }
+  function getFilteredAuditLogs() {
+    const f = STATE.auditFilter || {};
+    const q = (f.q || '').trim().toLowerCase();
+    return [...ensureAuditLog()]
+      .sort((a, b) => (b.ts || b.date || '').localeCompare(a.ts || a.date || ''))
+      .filter(r => {
+        if (f.section && r.section !== f.section) return false;
+        if (f.action && r.action !== f.action) return false;
+        if (f.user && (r.user || r.email) !== f.user) return false;
+        if (q && !(String(r.summary||'').toLowerCase().includes(q) || String(r.details||'').toLowerCase().includes(q) || String(r.user||'').toLowerCase().includes(q) || String(r.section||'').toLowerCase().includes(q))) return false;
+        return true;
+      });
+  }
+  function viewAuditLog() {
+    if (!isAdminUser()) {
+      return `<div class="perm-blocked">
+        <div style="font-size:36px;margin-bottom:8px;">🔒</div>
+        <h2 style="margin:0 0 6px;">سجل المراقبة للمدير العام فقط</h2>
+        <p class="muted fs-12">هذه الشاشة متاحة لحساب الأدمن فقط لمراقبة الإضافات والتعديلات والحذف.</p>
+      </div>`;
+    }
+    const f = STATE.auditFilter || {};
+    const all = ensureAuditLog();
+    const list = getFilteredAuditLogs();
+    const sections = [...new Set(all.map(r => r.section).filter(Boolean))].sort();
+    const users = [...new Set(all.map(r => r.user || r.email).filter(Boolean))].sort();
+    const addCnt = list.filter(r => r.action === 'إضافة').length;
+    const editCnt = list.filter(r => r.action === 'تعديل').length;
+    const delCnt = list.filter(r => r.action === 'حذف').length;
+    return `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">سجل المراقبة والتعديلات (للأدمن فقط)</h2>
+            <div class="card-sub">يسجّل تلقائياً كل إضافة أو تعديل أو حذف مع اسم المستخدم والوقت والقيمة قبل/بعد التعديل</div>
+          </div>
+          <div class="row-flex">
+            <button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','audit')">📄 واتساب PDF</button>
+            <button class="btn btn-sm" onclick="exportAuditCSV()">تصدير CSV</button>
+          </div>
+        </div>
+        <div class="grid grid-4" style="margin-bottom:14px;">
+          <div class="kpi-card"><div class="kpi-label">إجمالي العمليات الظاهرة</div><div class="kpi-value tabular">${list.length}</div><div class="kpi-foot">من أصل ${all.length} حركة مسجّلة</div></div>
+          <div class="kpi-card"><div class="kpi-label">عمليات إضافة</div><div class="kpi-value tabular text-ok">${addCnt}</div><div class="kpi-foot">تسجيلات جديدة</div></div>
+          <div class="kpi-card"><div class="kpi-label">عمليات تعديل</div><div class="kpi-value tabular text-warn">${editCnt}</div><div class="kpi-foot">مع حفظ القيمة قبل/بعد</div></div>
+          <div class="kpi-card"><div class="kpi-label">عمليات حذف</div><div class="kpi-value tabular text-err">${delCnt}</div><div class="kpi-foot">محذوفات مسجّلة للمراجعة</div></div>
+        </div>
+        <div class="toolbar no-print">
+          <input class="grow" placeholder="بحث في الوصف أو التفاصيل أو اسم الموظف..." value="${esc(f.q||'')}" oninput="STATE.auditFilter.q=this.value;refreshAuditHost()" />
+          <select style="width:auto;min-width:130px;" onchange="STATE.auditFilter.section=this.value;refreshAuditHost()">
+            <option value="">كل الأقسام</option>
+            ${sections.map(s => `<option value="${esc(s)}" ${f.section===s?'selected':''}>${esc(s)}</option>`).join('')}
+          </select>
+          <select style="width:auto;min-width:110px;" onchange="STATE.auditFilter.action=this.value;refreshAuditHost()">
+            <option value="">كل الإجراءات</option>
+            <option value="إضافة" ${f.action==='إضافة'?'selected':''}>إضافة</option>
+            <option value="تعديل" ${f.action==='تعديل'?'selected':''}>تعديل</option>
+            <option value="حذف" ${f.action==='حذف'?'selected':''}>حذف</option>
+          </select>
+          <select style="width:auto;min-width:130px;" onchange="STATE.auditFilter.user=this.value;refreshAuditHost()">
+            <option value="">كل المستخدمين</option>
+            ${users.map(u => `<option value="${esc(u)}" ${f.user===u?'selected':''}>${esc(u)}</option>`).join('')}
+          </select>
+        </div>
+        <div id="auditTableHost">${renderAuditTableHtml()}</div>
+      </div>
+    `;
+  }
+  function renderAuditTableHtml() {
+    const list = getFilteredAuditLogs();
+    if (!list.length) return '<div class="empty-state">لا توجد حركات مسجلة في سجل المراقبة بعد — أي إضافة أو تعديل أو حذف من الآن سيظهر هنا فوراً</div>';
+    return `<div class="table-wrap"><table>
+      <thead><tr><th>التاريخ والوقت</th><th>المستخدم</th><th>الإجراء</th><th>القسم</th><th>الملخص</th><th>قبل / بعد (التفاصيل)</th></tr></thead>
+      <tbody>
+        ${list.slice(0, 250).map(r => {
+          const badgeCls = r.action === 'حذف' ? 'badge-err' : (r.action === 'تعديل' ? 'badge-warn' : 'badge-ok');
+          return `<tr>
+            <td class="ltr fs-12" style="white-space:nowrap;">${esc(r.date||'')} <span class="muted">${esc(r.time||'')}</span></td>
+            <td style="white-space:nowrap;"><div class="fw-700 fs-12">${esc(r.user||'—')}</div><div class="muted" style="font-size:10.5px;">${esc(roleLabelAr(r.role))}</div></td>
+            <td><span class="badge ${badgeCls}">${esc(r.action)}</span></td>
+            <td class="fs-12 fw-700" style="white-space:nowrap;">${esc(r.section)}</td>
+            <td class="fs-12">${esc(r.summary)}</td>
+            <td class="fs-12 muted">${esc(r.details||'—')}</td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table></div>`;
+  }
+  function refreshAuditHost() {
+    const el = document.getElementById('auditTableHost');
+    if (el) el.innerHTML = renderAuditTableHtml();
+  }
+  function exportAuditCSV() {
+    const list = getFilteredAuditLogs();
+    const hdr = ['التاريخ','الوقت','المستخدم','الدور','الإجراء','القسم','الملخص','التفاصيل'];
+    const lines = [hdr.map(csvCell).join(',')];
+    list.forEach(r => lines.push([r.date, r.time, r.user, roleLabelAr(r.role), r.action, r.section, r.summary, r.details].map(csvCell).join(',')));
+    downloadFile(`bonita_audit_log_${todayStr()}.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+  }
+
+  // #5 Rep Target & Auto Commission Calculator
+  function computeRepCommission(repObj, yr, mSel = '') {
+    const repName = typeof repObj === 'string' ? repObj : (repObj && repObj.name) || '';
+    const meta = (typeof repObj === 'object' && repObj) ? repObj : (DB.reps.find(x => x.name === repName) || { name: repName });
+    const monthlyTarget = Math.max(0, Number(meta.target) || 0);
+    const commissionPct = Math.max(0, Number(meta.commissionPct) || 0);
+    const basis = meta.commissionBasis === 'sales' ? 'sales' : 'collections';
+    const effectiveTarget = mSel ? monthlyTarget : (monthlyTarget * 12);
+    const prefix = String(yr) + '-' + (mSel ? mSel + '-' : '');
+    const repSales = DB.sales.filter(s => s.date && s.date.startsWith(prefix) && ((s.rep || (DB.reps.some(x=>x.name===s.warehouse)?s.warehouse:'')) === repName))
+      .reduce((a, s) => a + (Number(s.total) || 0), 0);
+    const repCols = DB.collections.filter(c => c.date && c.date.startsWith(prefix) && c.rep === repName)
+      .reduce((a, c) => a + (Number(c.amount) || 0), 0);
+    const achieved = basis === 'sales' ? repSales : repCols;
+    const achievePct = effectiveTarget > 0 ? (achieved / effectiveTarget) * 100 : 0;
+    const commission = achieved * (commissionPct / 100);
+    return {
+      name: repName,
+      monthlyTarget,
+      effectiveTarget,
+      commissionPct,
+      basis,
+      basisLabel: basis === 'sales' ? 'المبيعات' : 'التحصيل الفعلي',
+      repSales,
+      repCols,
+      achieved,
+      achievePct,
+      commission,
+    };
+  }
+
   function getCustomerBalance(name) {
     const ob = ensureOpeningBalances();
     const opening = Number(ob.customers[name]) || 0;
@@ -1535,7 +1725,7 @@
     return { openCash, col, exp, hov, net: openCash + col - exp, custody: openCash + col - exp - hov };
   }
   function getAllYears() {
-    const ys = new Set([2020,2021,2022,2023,2024,2025,2026]);
+    const ys = new Set([2020,2021,2022,2023,2024,2025,2026,new Date().getFullYear()]);
     for (const s of DB.sales) if (s.date && s.date.length >= 4) ys.add(parseInt(s.date.slice(0,4), 10));
     for (const c of DB.collections) if (c.date && c.date.length >= 4) ys.add(parseInt(c.date.slice(0,4), 10));
     for (const r of ensureReturns()) if (r.date && r.date.length >= 4) ys.add(parseInt(r.date.slice(0,4), 10));
@@ -1581,9 +1771,11 @@
     { id: 'profits', label: 'التكلفة والأرباح', icon: '<path d="M3 3v18h18"/><path d="M18 9l-5 5-4-4-4 4"/>' },
     { id: 'manufacturing', label: 'التصنيع وحاسبة الخصم', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/>' },
     { id: 'reports', label: 'التقارير الشهرية', icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>' },
+    { id: 'compare', label: 'المقارنات', icon: '<path d="M8 3H5a2 2 0 00-2 2v14a2 2 0 002 2h3M16 3h3a2 2 0 012 2v14a2 2 0 01-2 2h-3M12 3v18"/><path d="M7 10l-2 2 2 2M17 10l2 2-2 2"/>', perm: 'other_reps_regions' },
     { group: 'الفواتير والإعدادات' },
     { id: 'opening', label: 'أرصدة بداية المدة', icon: '<path d="M12 2v20M2 12h20"/><circle cx="12" cy="12" r="9"/>', perm: 'opening_balances' },
     { id: 'users', label: 'إدارة المستخدمين والصلاحيات', icon: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>', adminOnly: true },
+    { id: 'audit', label: 'سجل المراقبة', icon: '<path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/>', adminOnly: true },
     { id: 'admin', label: 'المناديب والأصناف والمناطق', icon: '<path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>' },
     { id: 'taxinvoice', label: 'فاتورة ضريبية وعملاء', icon: '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>' },
     { id: 'sync', label: 'المزامنة السحابية', icon: '<path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z"/>' },
@@ -1741,6 +1933,7 @@
 
   function onGlobalYearChange(y) {
     STATE.year = parseInt(y, 10);
+    try { localStorage.setItem('bp_selected_year', String(STATE.year)); } catch(e){}
     renderView();
   }
 
@@ -1853,12 +2046,14 @@
       case 'profits': el.innerHTML = viewProfits(); break;
       case 'manufacturing': el.innerHTML = viewManufacturing(); break;
       case 'reports': el.innerHTML = viewReports(); break;
+      case 'compare': el.innerHTML = viewCompare(); break;
       case 'admin': el.innerHTML = viewAdmin(); break;
       case 'taxinvoice': el.innerHTML = viewTaxInvoice(); break;
       case 'sync': el.innerHTML = viewCloudSync(); break;
       case 'product_move': el.innerHTML = viewProductMovement(); break;
       case 'opening': el.innerHTML = viewOpeningBalances(); break;
       case 'users': el.innerHTML = viewUsersPermissions(); break;
+      case 'audit': el.innerHTML = viewAuditLog(); break;
       case 'backup': el.innerHTML = viewBackup(); break;
       default: el.innerHTML = viewDashboard();
     }
@@ -2206,7 +2401,7 @@
     const yr = String(STATE.year);
     const q = (f.q || '').trim().toLowerCase();
     return filterByRepScope(DB.sales, 'sale').filter(s => {
-      if (f.year !== 'all' && s.date && !s.date.startsWith(yr + '-')) return false;
+      if (f.year !== 'all' && (!s.date || !s.date.startsWith(yr + '-'))) return false;
       if (f.month && s.date.slice(5,7) !== f.month) return false;
       if (f.warehouse && s.warehouse !== f.warehouse) return false;
       if (f.gov && s.governorate !== f.gov) return false;
@@ -2421,13 +2616,22 @@
       items,
       bonuses
     };
+    let _oldSale = null;
     if (editId) {
       const idx = DB.sales.findIndex(x => eqId(x.id, editId));
-      if (idx >= 0) DB.sales[idx] = rec;
+      if (idx >= 0) { _oldSale = DB.sales[idx]; DB.sales[idx] = rec; }
     } else {
       DB.sales.push(rec);
     }
     enqueueSync('sales', rec.id, rec, false);
+    logAudit(
+      editId ? 'تعديل' : 'إضافة',
+      'فاتورة مبيعات',
+      `${rec.customer} — ${fmt(rec.total)} ج.م (${rec.date})`,
+      _oldSale
+        ? `قبل: ${fmt(_oldSale.total)} ج.م (خصم ${fmtPct(_oldSale.discount)}) ← بعد: ${fmt(rec.total)} ج.م (خصم ${fmtPct(rec.discount)}) | ${summarizeItemsBrief(rec.items)}`
+        : `مخزن: ${rec.warehouse} | خصم: ${fmtPct(rec.discount)} | ${summarizeItemsBrief(rec.items)}`
+    );
     if (rec.warehouse && !DB.warehouses.includes(rec.warehouse)) DB.warehouses.push(rec.warehouse);
     if (rec.city && !DB.cities.includes(rec.city)) DB.cities.push(rec.city);
     if (rec.governorate && !DB.governorates.includes(rec.governorate)) DB.governorates.push(rec.governorate);
@@ -2440,8 +2644,10 @@
   async function deleteSale(id) {
     if (!can('edit_delete_invoices')) { toast('غير مصرح لك بحذف الفواتير — اطلب من المدير تفعيل الصلاحية'); return; }
     if (!confirm(`متأكد من حذف الفاتورة رقم #${id}؟`)) return;
+    const _delSale = DB.sales.find(x => eqId(x.id, id));
     DB.sales = DB.sales.filter(x => !eqId(x.id, id));
     enqueueSync('sales', id, null, true);
+    if (_delSale) logAudit('حذف', 'فاتورة مبيعات', `حذف فاتورة ${_delSale.customer} — ${fmt(_delSale.total)} ج.م (${_delSale.date})`, `مخزن: ${_delSale.warehouse||'—'} | ${summarizeItemsBrief(_delSale.items)}`);
     await saveDB();
     renderView();
   }
@@ -2454,7 +2660,7 @@
     const yr = String(STATE.year);
     const q = (f.q || '').trim().toLowerCase();
     return filterByRepScope(DB.collections, false).filter(c => {
-      if (f.year !== 'all' && c.date && !c.date.startsWith(yr + '-')) return false;
+      if (f.year !== 'all' && (!c.date || !c.date.startsWith(yr + '-'))) return false;
       if (f.month && c.date.slice(5,7) !== f.month) return false;
       if (f.customer && c.customer !== f.customer) return false;
       if (f.rep && c.rep !== f.rep) return false;
@@ -2577,15 +2783,22 @@
       customer,
       rep: document.getElementById('cf_rep').value.trim()
     };
+    let _oldCol = null;
     if (editId) {
       const idx = DB.collections.findIndex(x => eqId(x.id, editId));
-      if (idx >= 0) DB.collections[idx] = rec;
+      if (idx >= 0) { _oldCol = DB.collections[idx]; DB.collections[idx] = rec; }
     } else DB.collections.push(rec);
     if (rec.city && !DB.cities.includes(rec.city)) DB.cities.push(rec.city);
     if (rec.governorate && !DB.governorates.includes(rec.governorate)) DB.governorates.push(rec.governorate);
     if (rec.city && rec.governorate) DB.cityMap[rec.city] = rec.governorate;
     if (rec.rep && !DB.reps.some(r => r.name === rec.rep)) { DB.reps.push({ name: rec.rep, governorate: rec.governorate || '', phone: '' }); ensureMasterData(); syncLists(); }
     enqueueSync('collections', rec.id, rec, false);
+    logAudit(
+      editId ? 'تعديل' : 'إضافة',
+      'تحصيل',
+      `${rec.customer} — ${fmt(rec.amount)} ج.م (${rec.date})`,
+      _oldCol ? `قبل: ${fmt(_oldCol.amount)} ج.م ← بعد: ${fmt(rec.amount)} ج.م | مندوب: ${rec.rep||'—'}` : `مندوب: ${rec.rep||'—'} | ${rec.city||rec.governorate||'—'}`
+    );
     await saveDB();
     closeModal();
     renderView();
@@ -2593,8 +2806,10 @@
   async function deleteCollection(id) {
     if (!can('edit_delete_invoices')) { toast('غير مصرح لك بحذف التحصيلات — اطلب من المدير تفعيل الصلاحية'); return; }
     if (!confirm(`متأكد من حذف التحصيل #${id}؟`)) return;
+    const _delCol = DB.collections.find(x => eqId(x.id, id));
     DB.collections = DB.collections.filter(x => !eqId(x.id, id));
     enqueueSync('collections', id, null, true);
+    if (_delCol) logAudit('حذف', 'تحصيل', `حذف تحصيل ${_delCol.customer} — ${fmt(_delCol.amount)} ج.م (${_delCol.date})`, `مندوب: ${_delCol.rep||'—'}`);
     await saveDB();
     renderView();
   }
@@ -2861,15 +3076,19 @@
     const description = document.getElementById('ef_desc').value.trim();
     if (!amount || !description) { toast('أدخل المبلغ والبيان'); return; }
     const rec = { id: editId || nextId(DB.expenses, 'e'), amount, date: document.getElementById('ef_date').value || todayStr(), description, rep: document.getElementById('ef_rep').value.trim() };
-    if (editId) { const i = DB.expenses.findIndex(x=>eqId(x.id,editId)); if(i>=0) DB.expenses[i]=rec; }
+    let _oldExp = null;
+    if (editId) { const i = DB.expenses.findIndex(x=>eqId(x.id,editId)); if(i>=0) { _oldExp = DB.expenses[i]; DB.expenses[i]=rec; } }
     else DB.expenses.push(rec);
     enqueueSync('expenses', rec.id, rec, false);
+    logAudit(editId ? 'تعديل' : 'إضافة', 'مصروف', `${rec.description} — ${fmt(rec.amount)} ج.م (${rec.date})`, _oldExp ? `قبل: ${fmt(_oldExp.amount)} ← بعد: ${fmt(rec.amount)} | مندوب: ${rec.rep||'الشركة'}` : `مندوب: ${rec.rep||'الشركة'}`);
     await saveDB(); closeModal(); renderView();
   }
   async function deleteExpense(id) {
     if (!confirm('حذف المصروف؟')) return;
+    const _delExp = DB.expenses.find(x=>eqId(x.id,id));
     DB.expenses = DB.expenses.filter(x=>!eqId(x.id,id));
     enqueueSync('expenses', id, null, true);
+    if (_delExp) logAudit('حذف', 'مصروف', `حذف مصروف ${_delExp.description} — ${fmt(_delExp.amount)} ج.م`, `مندوب: ${_delExp.rep||'الشركة'} | ${_delExp.date}`);
     await saveDB(); renderView();
   }
   function openHandoverModal() {
@@ -2889,12 +3108,15 @@
     const hRec = { id: nextId(DB.handovers, 'h'), rep, date: document.getElementById('hf_date').value || todayStr(), governorate: document.getElementById('hf_gov').value.trim(), amount };
     DB.handovers.push(hRec);
     enqueueSync('handovers', hRec.id, hRec, false);
+    logAudit('إضافة', 'تسليم عهدة', `${hRec.rep} — ${fmt(hRec.amount)} ج.م (${hRec.date})`, hRec.governorate || '');
     await saveDB(); closeModal(); renderView();
   }
   async function deleteHandover(id) {
     if (!confirm('حذف حركة التسليم؟')) return;
+    const _delH = DB.handovers.find(x=>eqId(x.id,id));
     DB.handovers = DB.handovers.filter(x=>!eqId(x.id,id));
     enqueueSync('handovers', id, null, true);
+    if (_delH) logAudit('حذف', 'تسليم عهدة', `حذف تسليم ${_delH.rep} — ${fmt(_delH.amount)} ج.م (${_delH.date})`, '');
     await saveDB(); renderView();
   }
 
@@ -2991,13 +3213,16 @@
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>التاريخ</th>${(mtype==='samples'||mtype==='repDeliveries')?'<th>المخزن/المندوب</th>':''}<th>الأصناف والكميات</th><th>حذف</th></tr></thead>
+              <thead><tr><th>التاريخ</th>${(mtype==='samples'||mtype==='repDeliveries')?'<th>المخزن/المندوب</th>':''}<th>الأصناف والكميات</th><th>إجراءات</th></tr></thead>
               <tbody>
                 ${list.map((r, i) => `<tr>
                   <td class="ltr">${esc(r.date)}</td>
                   ${mtype==='samples'?`<td>${esc(r.rep||'الرئيسي')}</td>`:(mtype==='repDeliveries'?`<td><span class="badge badge-primary">${esc(r.rep||'عبدالله')}</span></td>`:'')}
-                  <td class="fs-12">${Object.entries(r.items).map(([k,v])=>`${prodName(k)}: <strong>${v}</strong>`).join(' • ')}</td>
-                  <td>${can('edit_delete_invoices') ? `<button class="btn btn-sm btn-danger" onclick="deleteStockMove('${mtype}','${esc(r.date)}',${i})">حذف</button>` : '<span class="muted fs-12">—</span>'}</td>
+                  <td class="fs-12">${Object.entries(r.items).map(([k,v])=>`${prodName(k)}: <strong>${v}</strong>`).join(' • ')}${r.notes?`<div class="muted" style="font-size:11px;margin-top:2px;">📝 ${esc(r.notes)}</div>`:''}</td>
+                  <td style="white-space:nowrap;">
+                    ${(mtype==='repDeliveries' && can('whatsapp_export')) ? `<button class="btn btn-sm btn-wa" onclick="openWaPdfModal('delivery','${esc(r.id||('idx:'+i))}')">📄 إذن تسليم</button> ` : ''}
+                    ${can('edit_delete_invoices') ? `<button class="btn btn-sm btn-danger" onclick="deleteStockMove('${mtype}','${esc(r.date)}',${i})">حذف</button>` : (mtype==='repDeliveries' ? '' : '<span class="muted fs-12">—</span>')}
+                  </td>
                 </tr>`).join('')}
               </tbody>
             </table>
@@ -3040,6 +3265,15 @@
       <div class="grid grid-3">
         ${DB.products.map(p => `<div class="field"><label>${esc(p.name)}</label>${qtySelectHtml('sm_q_' + p.key, 0, '', '0')}</div>`).join('')}
       </div>
+      <div class="field" style="margin-top:10px;">
+        <label>ملاحظات / رقم السيارة / بيان التسليم (اختياري — يظهر في إذن التسليم)</label>
+        <input id="sm_notes" placeholder="مثال: استلام عهدة الأسبوع أو رقم التشغيلة..." />
+      </div>
+      ${(type==='repDeliveries' && can('whatsapp_export')) ? `
+      <label class="row-flex fs-12" style="gap:8px;margin-top:8px;cursor:pointer;">
+        <input type="checkbox" id="sm_open_voucher" checked />
+        <span>فتح <strong>إذن تسليم / استلام PDF</strong> فوراً بعد الحفظ (بدون أسعار — للتوقيع والطباعة/الواتساب)</span>
+      </label>` : ''}
     `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveStockMove()">💾 حفظ الحركة</button>`);
   }
   async function saveStockMove() {
@@ -3052,10 +3286,17 @@
       if (q !== 0) items[p.key] = q;
     }
     if (!Object.keys(items).length) { toast('أدخل كمية لصنف واحد على الأقل'); return; }
-    const smRec = { id: nextId(DB.stockMovements[type], 'sm'), type, date, rep, items };
+    const notes = (document.getElementById('sm_notes')?.value || '').trim();
+    const openVoucherAfter = !!(document.getElementById('sm_open_voucher')?.checked);
+    const smRec = { id: nextId(DB.stockMovements[type], 'sm'), type, date, rep, items, notes };
     DB.stockMovements[type].push(smRec);
     enqueueSync('stock_' + type, smRec.id, smRec, false);
+    const secName = type==='manufactured' ? 'وارد تصنيع' : (type==='repDeliveries' ? 'تسليم لمندوب' : 'صرف عينات');
+    logAudit('إضافة', secName, `${rep ? rep + ' — ' : ''}${date}`, `${summarizeItemsBrief(items)}${notes ? ' | ' + notes : ''}`);
     await saveDB(); closeModal(); STATE.invTab = type; renderView();
+    if (type === 'repDeliveries' && openVoucherAfter && can('whatsapp_export')) {
+      setTimeout(() => openWaPdfModal('delivery', smRec.id), 120);
+    }
   }
   async function deleteStockMove(type, date, sortedIdx) {
     if (!confirm('حذف حركة المخزون؟')) return;
@@ -3066,6 +3307,7 @@
     if (realIdx >= 0) {
       const removed = arr.splice(realIdx, 1)[0];
       if (removed && removed.id) enqueueSync('stock_' + type, removed.id, null, true);
+      if (removed) logAudit('حذف', type==='manufactured'?'وارد تصنيع':(type==='repDeliveries'?'تسليم لمندوب':'صرف عينات'), `حذف حركة ${removed.rep||''} (${removed.date})`, summarizeItemsBrief(removed.items));
     }
     await saveDB(); renderView();
   }
@@ -3910,6 +4152,59 @@
           <div class="kpi-card"><div class="kpi-label">المتبقي / المديونية</div><div class="kpi-value tabular ${totS-totC-totR>0?'text-warn':'text-ok'}">${fmt(totS-totC-totR,0)}</div><div class="kpi-foot">${totR>0?`بعد خصم مرتجعات: ${fmt(totR,0)} (${rRets.length})`:'مبيعات − تحصيلات الفترة'}</div></div>
           <div class="kpi-card"><div class="kpi-label">مصروفات المناديب</div><div class="kpi-value tabular text-err">${fmt(totE,0)}</div><div class="kpi-foot">${repSel!=='all'?`العهدة الحالية: <strong class="tabular">${fmt(getRepCustody(repSel).custody,0)}</strong>`:'كل المناديب'}</div></div>
         </div>
+        ${(() => {
+          if (repSel !== 'all') {
+            const cm = computeRepCommission(repSel, yr, mSel);
+            const barW = Math.min(100, Math.round(cm.achievePct));
+            const barCol = cm.achievePct >= 100 ? '#059669' : (cm.achievePct >= 70 ? '#0284c7' : '#d97706');
+            return `<div class="card" style="padding:14px;margin-bottom:14px;border-color:rgba(15,118,110,0.3);background:rgba(15,118,110,0.04);">
+              <div class="row-flex between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+                <div class="fw-700">🎯 التارجت والعمولة — ${esc(repSel)} (${esc(mTitle)})</div>
+                <span class="badge ${cm.achievePct>=100?'badge-ok':'badge-primary'}">نسبة الإنجاز: <span class="tabular">${cm.achievePct.toFixed(1)}%</span></span>
+              </div>
+              <div class="grid grid-4" style="margin-bottom:10px;">
+                <div class="kpi-card" style="padding:10px;"><div class="kpi-label">${mSel?'الهدف الشهري':'الهدف السنوي (12×)'}</div><div class="kpi-value tabular" style="font-size:20px;">${cm.effectiveTarget>0?fmt(cm.effectiveTarget,0):'غير محدد'}</div><div class="kpi-foot">الأساس: ${cm.basisLabel}</div></div>
+                <div class="kpi-card" style="padding:10px;"><div class="kpi-label">المحقق (${cm.basisLabel})</div><div class="kpi-value tabular text-primary" style="font-size:20px;">${fmt(cm.achieved,0)}</div><div class="kpi-foot">${cm.effectiveTarget>0?`المتبقي للهدف: ${fmt(Math.max(0,cm.effectiveTarget-cm.achieved),0)}`:'حدّد الهدف من إدارة المناديب'}</div></div>
+                <div class="kpi-card" style="padding:10px;"><div class="kpi-label">نسبة العمولة</div><div class="kpi-value tabular" style="font-size:20px;">${cm.commissionPct}%</div><div class="kpi-foot">من ${cm.basisLabel}</div></div>
+                <div class="kpi-card" style="padding:10px;"><div class="kpi-label">العمولة المستحقة</div><div class="kpi-value tabular text-ok" style="font-size:20px;">${fmt(cm.commission,2)} ج.م</div><div class="kpi-foot">${cm.commissionPct>0?'تلقائية حسب الفترة':'أدخل النسبة من إدارة المناديب'}</div></div>
+              </div>
+              ${cm.effectiveTarget>0?`<div class="progress-bar"><div style="height:100%;width:${barW}%;background:${barCol};border-radius:999px;transition:width .3s;"></div></div>`:''}
+            </div>`;
+          }
+          const cList = DB.reps.map(r => computeRepCommission(r, yr, mSel));
+          if (!cList.length) return '';
+          const totT = cList.reduce((a,x)=>a+x.effectiveTarget,0);
+          const totAch = cList.reduce((a,x)=>a+x.achieved,0);
+          const totComm = cList.reduce((a,x)=>a+x.commission,0);
+          return `<div class="card" style="padding:12px;margin-bottom:14px;">
+            <div class="row-flex between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+              <h4 class="card-title" style="margin:0;">🎯 ملخص التارجت والعمولات للمناديب (${esc(mTitle)})</h4>
+              ${isAdminUser()?`<button class="btn btn-sm no-print" onclick="STATE.adminTab='reps';navigate('admin')">⚙️ تعديل التارجت والعمولات</button>`:''}
+            </div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>المندوب</th><th>الأساس</th><th>الهدف</th><th>المحقق</th><th>الإنجاز %</th><th>العمولة %</th><th>العمولة المستحقة</th></tr></thead>
+              <tbody>
+                ${cList.map(x => `<tr>
+                  <td class="fw-700">${esc(x.name)}</td>
+                  <td class="fs-12 muted">${x.basisLabel}</td>
+                  <td class="num-cell">${x.effectiveTarget>0?fmt(x.effectiveTarget,0):'—'}</td>
+                  <td class="num-cell fw-700">${fmt(x.achieved,0)}</td>
+                  <td class="num-cell">${x.effectiveTarget>0?`<span class="badge ${x.achievePct>=100?'badge-ok':(x.achievePct>=70?'badge-primary':'badge-warn')}">${x.achievePct.toFixed(1)}%</span>`:'—'}</td>
+                  <td class="num-cell">${x.commissionPct>0?x.commissionPct+'%':'—'}</td>
+                  <td class="num-cell fw-800 text-ok">${fmt(x.commission,2)}</td>
+                </tr>`).join('')}
+              </tbody>
+              <tfoot><tr>
+                <td colspan="2">الإجمالي</td>
+                <td class="num-cell">${totT>0?fmt(totT,0):'—'}</td>
+                <td class="num-cell">${fmt(totAch,0)}</td>
+                <td class="num-cell">${totT>0?((totAch/totT)*100).toFixed(1)+'%':'—'}</td>
+                <td></td>
+                <td class="num-cell text-ok">${fmt(totComm,2)}</td>
+              </tr></tfoot>
+            </table></div>
+          </div>`;
+        })()}
         <div class="grid grid-2" style="margin-bottom:14px;">
           <div class="card" style="padding:12px;">
             <h4 class="card-title" style="margin:0 0 8px;">تفصيل المبيعات حسب الأصناف</h4>
@@ -3947,6 +4242,376 @@
           <button class="tab-btn ${STATE.reportTab==='reps'?'active':''}" onclick="STATE.reportTab='reps';renderView()">المناديب (${yr})</button>
         </div>
         ${body}
+      </div>
+    `;
+  }
+
+
+  // =========================================================================
+  // V16 MODULE: «المقارنات» (6 Comparison Modes + Chart + Product Breakdown)
+  // =========================================================================
+  function ensureCmpState() {
+    if (!STATE.cmp || typeof STATE.cmp !== 'object') {
+      STATE.cmp = { mode: 'gov', a: '', b: '', month: '', yearA: (STATE.year - 1), monthA: '01', yearB: STATE.year, monthB: '01' };
+    }
+    return STATE.cmp;
+  }
+  function getCmpOptions(mode) {
+    if (mode === 'gov') {
+      const set = new Set(DB.governorates || []);
+      DB.sales.forEach(s => { if (s.governorate) set.add(s.governorate); });
+      return [...set].filter(Boolean).sort();
+    }
+    if (mode === 'city') {
+      const set = new Set(DB.cities || []);
+      DB.sales.forEach(s => { if (s.city) set.add(s.city); });
+      return [...set].filter(Boolean).sort();
+    }
+    if (mode === 'rep') {
+      const set = new Set((DB.reps || []).map(r => r.name));
+      DB.collections.forEach(c => { if (c.rep) set.add(c.rep); });
+      return [...set].filter(Boolean).sort();
+    }
+    if (mode === 'customer') {
+      return getAllCustomerNames();
+    }
+    return [];
+  }
+  function pickSmartCmpDefaults(mode) {
+    const c = ensureCmpState();
+    const yr = STATE.year;
+    if (mode === 'gov' || mode === 'city' || mode === 'rep' || mode === 'customer') {
+      const opts = getCmpOptions(mode);
+      if (!opts.length) { c.a = ''; c.b = ''; return; }
+      // Rank top 2 by sales in current year (fallback all-time)
+      const score = {};
+      opts.forEach(o => score[o] = 0);
+      const isRep = mode === 'rep';
+      const srcYr = DB.sales.filter(s => s.date && s.date.startsWith(yr + '-'));
+      const src = srcYr.length ? srcYr : DB.sales;
+      for (const s of src) {
+        const k = mode === 'gov' ? s.governorate : (mode === 'city' ? s.city : (isRep ? (s.rep || (DB.reps.some(x=>x.name===s.warehouse)?s.warehouse:'')) : s.customer));
+        if (k && (k in score)) score[k] += Number(s.total) || 0;
+      }
+      const ranked = [...opts].sort((x, y) => score[y] - score[x]);
+      if (!c.a || !opts.includes(c.a)) c.a = ranked[0] || opts[0];
+      if (!c.b || !opts.includes(c.b)) c.b = ranked[1] || opts[1] || opts[0];
+    } else if (mode === 'year') {
+      const yrs = getAllYears().sort((a, b) => a - b);
+      if (!c.yearA || !yrs.includes(Number(c.yearA))) c.yearA = yrs.length >= 2 ? yrs[yrs.length - 2] : yrs[0];
+      if (!c.yearB || !yrs.includes(Number(c.yearB))) c.yearB = yrs[yrs.length - 1];
+    } else if (mode === 'month') {
+      if (!c.yearA) c.yearA = yr;
+      if (!c.yearB) c.yearB = yr;
+      if (!c.monthA) c.monthA = '01';
+      if (!c.monthB) c.monthB = '02';
+    }
+  }
+  function setCmpMode(mode) {
+    const c = ensureCmpState();
+    c.mode = mode;
+    c.a = ''; c.b = '';
+    pickSmartCmpDefaults(mode);
+    renderView();
+  }
+  function swapCmpSides() {
+    const c = ensureCmpState();
+    if (c.mode === 'year') {
+      const t = c.yearA; c.yearA = c.yearB; c.yearB = t;
+    } else if (c.mode === 'month') {
+      const ty = c.yearA; c.yearA = c.yearB; c.yearB = ty;
+      const tm = c.monthA; c.monthA = c.monthB; c.monthB = tm;
+    } else {
+      const t = c.a; c.a = c.b; c.b = t;
+    }
+    renderView();
+  }
+  function computeCmpSideStats(matchFn, label, balanceOpt = null) {
+    const mSales = Array(12).fill(0);
+    const mCols = Array(12).fill(0);
+    const byProd = {};
+    DB.products.forEach(p => { byProd[p.key] = { key: p.key, name: p.name, qty: 0, val: 0 }; });
+    let sales = 0, cols = 0, returns = 0, invoices = 0, colCount = 0, retCount = 0, profit = 0;
+
+    for (const s of DB.sales) {
+      if (!matchFn(s, 'sale')) continue;
+      const amt = Number(s.total) || 0;
+      sales += amt;
+      invoices++;
+      const m = parseInt((s.date || '').slice(5, 7), 10) - 1;
+      if (m >= 0 && m < 12) mSales[m] += amt;
+      const discMult = (1 - (Number(s.discount) || 0)) * (1 - (Number(s.cashDiscount) || 0));
+      for (const p of DB.products) {
+        const q = Number((s.items || {})[p.key]) || 0;
+        if (q > 0) {
+          const lp = getLatestPrice(p.key, s.date);
+          const lc = getLatestCost(p.key, s.date);
+          const lineVal = q * lp * discMult;
+          byProd[p.key].qty += q;
+          byProd[p.key].val += lineVal;
+          profit += q * ((lp * (DB.meta.profitFactor || 0.72)) - lc);
+        }
+      }
+    }
+    for (const c of DB.collections) {
+      if (!matchFn(c, 'col')) continue;
+      const amt = Number(c.amount) || 0;
+      cols += amt;
+      colCount++;
+      const m = parseInt((c.date || '').slice(5, 7), 10) - 1;
+      if (m >= 0 && m < 12) mCols[m] += amt;
+    }
+    for (const r of ensureReturns()) {
+      if (!matchFn(r, 'ret')) continue;
+      returns += Number(r.total) || 0;
+      retCount++;
+    }
+    const colPct = sales > 0 ? (cols / sales) * 100 : 0;
+    const netDiff = sales - cols - returns;
+    return { label, sales, cols, returns, invoices, colCount, retCount, colPct, netDiff, profit, balance: balanceOpt, mSales, mCols, byProd };
+  }
+  function computeComparisonData() {
+    const c = ensureCmpState();
+    pickSmartCmpDefaults(c.mode);
+    const yr = STATE.year;
+    const mSel = c.month || '';
+    const periodPrefix = String(yr) + '-' + (mSel ? mSel + '-' : '');
+    const repNamesSet = new Set((DB.reps || []).map(r => r.name));
+    const repKey = (row, kind) => row.rep || (kind === 'sale' && repNamesSet.has(row.warehouse) ? row.warehouse : '');
+
+    let sideA, sideB, periodLabel = '', modeLabel = '', showMonthlyChart = true;
+    if (c.mode === 'gov') {
+      modeLabel = 'محافظة بمحافظة';
+      periodLabel = mSel ? `${MONTHS_AR[+mSel-1]} ${yr}` : `سنة ${yr}`;
+      sideA = computeCmpSideStats(row => row.date && row.date.startsWith(periodPrefix) && (row.governorate||'') === c.a, c.a || '—');
+      sideB = computeCmpSideStats(row => row.date && row.date.startsWith(periodPrefix) && (row.governorate||'') === c.b, c.b || '—');
+      showMonthlyChart = !mSel;
+    } else if (c.mode === 'city') {
+      modeLabel = 'مركز بمركز';
+      periodLabel = mSel ? `${MONTHS_AR[+mSel-1]} ${yr}` : `سنة ${yr}`;
+      sideA = computeCmpSideStats(row => row.date && row.date.startsWith(periodPrefix) && (row.city||'') === c.a, c.a || '—');
+      sideB = computeCmpSideStats(row => row.date && row.date.startsWith(periodPrefix) && (row.city||'') === c.b, c.b || '—');
+      showMonthlyChart = !mSel;
+    } else if (c.mode === 'rep') {
+      modeLabel = 'مندوب بمندوب';
+      periodLabel = mSel ? `${MONTHS_AR[+mSel-1]} ${yr}` : `سنة ${yr}`;
+      sideA = computeCmpSideStats((row, k) => row.date && row.date.startsWith(periodPrefix) && repKey(row, k) === c.a, c.a || '—');
+      sideB = computeCmpSideStats((row, k) => row.date && row.date.startsWith(periodPrefix) && repKey(row, k) === c.b, c.b || '—');
+      showMonthlyChart = !mSel;
+    } else if (c.mode === 'customer') {
+      modeLabel = 'صيدلية / عميل بصيدلية';
+      periodLabel = mSel ? `${MONTHS_AR[+mSel-1]} ${yr}` : `سنة ${yr}`;
+      const balA = c.a ? getCustomerBalance(c.a).balance : 0;
+      const balB = c.b ? getCustomerBalance(c.b).balance : 0;
+      sideA = computeCmpSideStats(row => row.date && row.date.startsWith(periodPrefix) && (row.customer||'') === c.a, c.a || '—', balA);
+      sideB = computeCmpSideStats(row => row.date && row.date.startsWith(periodPrefix) && (row.customer||'') === c.b, c.b || '—', balB);
+      showMonthlyChart = !mSel;
+    } else if (c.mode === 'month') {
+      modeLabel = 'شهر بشهر';
+      const pA = `${c.yearA}-${c.monthA}-`;
+      const pB = `${c.yearB}-${c.monthB}-`;
+      const lA = `${MONTHS_AR[parseInt(c.monthA,10)-1] || c.monthA} ${c.yearA}`;
+      const lB = `${MONTHS_AR[parseInt(c.monthB,10)-1] || c.monthB} ${c.yearB}`;
+      periodLabel = `${lA}  مقابل  ${lB}`;
+      sideA = computeCmpSideStats(row => row.date && row.date.startsWith(pA), lA);
+      sideB = computeCmpSideStats(row => row.date && row.date.startsWith(pB), lB);
+      showMonthlyChart = false;
+    } else {
+      modeLabel = 'سنة بسنة';
+      const pA = `${c.yearA}-`;
+      const pB = `${c.yearB}-`;
+      const lA = `سنة ${c.yearA}`;
+      const lB = `سنة ${c.yearB}`;
+      periodLabel = `${lA}  مقابل  ${lB}`;
+      sideA = computeCmpSideStats(row => row.date && row.date.startsWith(pA), lA);
+      sideB = computeCmpSideStats(row => row.date && row.date.startsWith(pB), lB);
+      showMonthlyChart = true;
+    }
+
+    const prodRows = DB.products.map(p => {
+      const a = sideA.byProd[p.key] || { qty: 0, val: 0 };
+      const b = sideB.byProd[p.key] || { qty: 0, val: 0 };
+      return { name: p.name, qtyA: a.qty, qtyB: b.qty, diffQty: b.qty - a.qty, valA: a.val, valB: b.val, diffVal: b.val - a.val };
+    }).sort((x, y) => (y.valA + y.valB) - (x.valA + x.valB));
+
+    return { mode: c.mode, modeLabel, periodLabel, sideA, sideB, showMonthlyChart, prodRows };
+  }
+  function cmpDeltaHtml(valA, valB, suffix = '') {
+    const diff = (Number(valB) || 0) - (Number(valA) || 0);
+    const pct = (Number(valA) || 0) > 0 ? (diff / valA) * 100 : (valB > 0 ? 100 : 0);
+    if (Math.abs(diff) < 0.01) return `<span class="badge badge-neutral">متساوي</span>`;
+    const up = diff > 0;
+    const sign = up ? '+' : '−';
+    return `<span class="badge ${up?'badge-ok':'badge-err'} ltr">${up?'▲':'▼'} ${sign}${fmt(Math.abs(diff), suffix==='%'?1:0)}${suffix} (${up?'+':''}${pct.toFixed(1)}%)</span>`;
+  }
+  function cmpDeltaText(valA, valB, suffix = '') {
+    const diff = (Number(valB) || 0) - (Number(valA) || 0);
+    const pct = (Number(valA) || 0) > 0 ? (diff / valA) * 100 : (valB > 0 ? 100 : 0);
+    if (Math.abs(diff) < 0.01) return 'متساوي';
+    const up = diff > 0;
+    return `${up?'+':'-'}${fmt(Math.abs(diff), suffix==='%'?1:0)}${suffix} (${up?'+':''}${pct.toFixed(1)}%)`;
+  }
+  function viewCompare() {
+    if (!isViewAllowed('compare')) {
+      return `<div class="perm-blocked">
+        <div style="font-size:36px;margin-bottom:8px;">🔒</div>
+        <h2 style="margin:0 0 6px;">شاشة المقارنات غير متاحة لحسابك</h2>
+        <p class="muted fs-12">تحتاج صلاحية رؤية باقي المناديب والمناطق من المدير العام.</p>
+      </div>`;
+    }
+    const c = ensureCmpState();
+    const d = computeComparisonData();
+    const A = d.sideA, B = d.sideB;
+    const showProfit = can('costs_profits');
+    const years = getAllYears().sort((a, b) => a - b);
+    const opts = getCmpOptions(c.mode);
+
+    const selectorsHtml = (c.mode === 'year') ? `
+      <select style="width:auto;min-width:120px;font-weight:700;" onchange="STATE.cmp.yearA=+this.value;renderView()">
+        ${years.map(y => `<option value="${y}" ${Number(c.yearA)===y?'selected':''}>أ: سنة ${y}</option>`).join('')}
+      </select>
+      <button class="btn btn-sm" onclick="swapCmpSides()" title="تبديل الطرفين">⇄</button>
+      <select style="width:auto;min-width:120px;font-weight:700;" onchange="STATE.cmp.yearB=+this.value;renderView()">
+        ${years.map(y => `<option value="${y}" ${Number(c.yearB)===y?'selected':''}>ب: سنة ${y}</option>`).join('')}
+      </select>
+    ` : (c.mode === 'month') ? `
+      <select style="width:auto;min-width:105px;font-weight:700;" onchange="STATE.cmp.monthA=this.value;renderView()">
+        ${MONTHS_AR.map((m,i)=>`<option value="${String(i+1).padStart(2,'0')}" ${c.monthA===String(i+1).padStart(2,'0')?'selected':''}>أ: ${m}</option>`).join('')}
+      </select>
+      <select style="width:auto;min-width:85px;" onchange="STATE.cmp.yearA=+this.value;renderView()">
+        ${years.map(y => `<option value="${y}" ${Number(c.yearA)===y?'selected':''}>${y}</option>`).join('')}
+      </select>
+      <button class="btn btn-sm" onclick="swapCmpSides()" title="تبديل الطرفين">⇄</button>
+      <select style="width:auto;min-width:105px;font-weight:700;" onchange="STATE.cmp.monthB=this.value;renderView()">
+        ${MONTHS_AR.map((m,i)=>`<option value="${String(i+1).padStart(2,'0')}" ${c.monthB===String(i+1).padStart(2,'0')?'selected':''}>ب: ${m}</option>`).join('')}
+      </select>
+      <select style="width:auto;min-width:85px;" onchange="STATE.cmp.yearB=+this.value;renderView()">
+        ${years.map(y => `<option value="${y}" ${Number(c.yearB)===y?'selected':''}>${y}</option>`).join('')}
+      </select>
+    ` : `
+      <select style="width:auto;min-width:155px;font-weight:700;" onchange="STATE.cmp.a=this.value;renderView()">
+        ${opts.map(o => `<option value="${esc(o)}" ${c.a===o?'selected':''}>أ: ${esc(o)}</option>`).join('')}
+      </select>
+      <button class="btn btn-sm" onclick="swapCmpSides()" title="تبديل الطرفين">⇄</button>
+      <select style="width:auto;min-width:155px;font-weight:700;" onchange="STATE.cmp.b=this.value;renderView()">
+        ${opts.map(o => `<option value="${esc(o)}" ${c.b===o?'selected':''}>ب: ${esc(o)}</option>`).join('')}
+      </select>
+      <select style="width:auto;min-width:115px;" onchange="STATE.cmp.month=this.value;renderView()">
+        <option value="">كل الشهور (${STATE.year})</option>
+        ${MONTHS_AR.map((m,i)=>`<option value="${String(i+1).padStart(2,'0')}" ${c.month===String(i+1).padStart(2,'0')?'selected':''}>${m} ${STATE.year}</option>`).join('')}
+      </select>
+    `;
+
+    const metricRows = [
+      { label: 'إجمالي المبيعات (ج.م)', a: fmt(A.sales, 0), b: fmt(B.sales, 0), d: cmpDeltaHtml(A.sales, B.sales) },
+      { label: 'إجمالي التحصيلات (ج.م)', a: fmt(A.cols, 0), b: fmt(B.cols, 0), d: cmpDeltaHtml(A.cols, B.cols) },
+      { label: 'نسبة التحصيل (%)', a: A.colPct.toFixed(1) + '%', b: B.colPct.toFixed(1) + '%', d: cmpDeltaHtml(A.colPct, B.colPct, '%') },
+      { label: 'عدد الفواتير', a: fmtInt(A.invoices), b: fmtInt(B.invoices), d: cmpDeltaHtml(A.invoices, B.invoices) },
+      { label: 'عدد حركات التحصيل', a: fmtInt(A.colCount), b: fmtInt(B.colCount), d: cmpDeltaHtml(A.colCount, B.colCount) },
+      { label: 'المرتجعات والهالك (ج.م)', a: fmt(A.returns, 0), b: fmt(B.returns, 0), d: cmpDeltaHtml(A.returns, B.returns) },
+      { label: 'المتبقي (مبيعات − تحصيلات − مرتجع)', a: fmt(A.netDiff, 0), b: fmt(B.netDiff, 0), d: cmpDeltaHtml(A.netDiff, B.netDiff) },
+      ...(c.mode === 'customer' ? [{ label: 'المديونية الحالية التراكمية', a: fmt(A.balance||0, 0), b: fmt(B.balance||0, 0), d: cmpDeltaHtml(A.balance||0, B.balance||0) }] : []),
+      ...(showProfit ? [{ label: 'الربح التقديري من المبيعات (ج.م)', a: fmt(A.profit, 0), b: fmt(B.profit, 0), d: cmpDeltaHtml(A.profit, B.profit) }] : []),
+    ];
+
+    const chartBlock = d.showMonthlyChart
+      ? svgDoubleBarChart(MONTHS_AR, A.mSales, B.mSales, A.label, B.label)
+      : svgDoubleBarChart(d.prodRows.slice(0, 8).map(p => p.name), d.prodRows.slice(0, 8).map(p => p.valA), d.prodRows.slice(0, 8).map(p => p.valB), A.label, B.label);
+
+    const totQtyA = d.prodRows.reduce((x, r) => x + r.qtyA, 0);
+    const totQtyB = d.prodRows.reduce((x, r) => x + r.qtyB, 0);
+    const totValA = d.prodRows.reduce((x, r) => x + r.valA, 0);
+    const totValB = d.prodRows.reduce((x, r) => x + r.valB, 0);
+
+    return `
+      <div class="card">
+        <div class="tabs">
+          <button class="tab-btn ${c.mode==='gov'?'active':''}" onclick="setCmpMode('gov')">محافظة بمحافظة</button>
+          <button class="tab-btn ${c.mode==='city'?'active':''}" onclick="setCmpMode('city')">مركز بمركز</button>
+          <button class="tab-btn ${c.mode==='rep'?'active':''}" onclick="setCmpMode('rep')">مندوب بمندوب</button>
+          <button class="tab-btn ${c.mode==='customer'?'active':''}" onclick="setCmpMode('customer')">صيدلية بصيدلية</button>
+          <button class="tab-btn ${c.mode==='month'?'active':''}" onclick="setCmpMode('month')">شهر بشهر</button>
+          <button class="tab-btn ${c.mode==='year'?'active':''}" onclick="setCmpMode('year')">سنة بسنة</button>
+        </div>
+
+        <div class="toolbar">
+          <h3 class="card-title grow" style="margin:0;">مقارنة ${esc(d.modeLabel)}: <span class="text-primary">${esc(A.label)}</span> × <span style="color:#0284c7;">${esc(B.label)}</span></h3>
+          ${selectorsHtml}
+          <button class="btn btn-wa btn-sm no-print" onclick="openWaPdfModal('page','compare')">📄 واتساب PDF</button>
+        </div>
+
+        <div class="grid grid-4" style="margin-bottom:14px;">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>المبيعات</span><span>📈</span></div>
+            <div class="kpi-value tabular" style="font-size:19px;"><span class="text-primary">${fmt(A.sales,0)}</span> <span class="muted" style="font-size:13px;">×</span> <span style="color:#0284c7;">${fmt(B.sales,0)}</span></div>
+            <div class="kpi-foot">${cmpDeltaHtml(A.sales, B.sales)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>التحصيلات</span><span>💵</span></div>
+            <div class="kpi-value tabular" style="font-size:19px;"><span class="text-primary">${fmt(A.cols,0)}</span> <span class="muted" style="font-size:13px;">×</span> <span style="color:#0284c7;">${fmt(B.cols,0)}</span></div>
+            <div class="kpi-foot">${cmpDeltaHtml(A.cols, B.cols)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>نسبة التحصيل</span><span>🎯</span></div>
+            <div class="kpi-value tabular" style="font-size:19px;"><span class="text-primary">${A.colPct.toFixed(1)}%</span> <span class="muted" style="font-size:13px;">×</span> <span style="color:#0284c7;">${B.colPct.toFixed(1)}%</span></div>
+            <div class="kpi-foot">${cmpDeltaHtml(A.colPct, B.colPct, '%')}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>${showProfit?'الربح التقديري':'عدد الفواتير'}</span><span>${showProfit?'💎':'🧾'}</span></div>
+            <div class="kpi-value tabular" style="font-size:19px;"><span class="text-primary">${showProfit?fmt(A.profit,0):fmtInt(A.invoices)}</span> <span class="muted" style="font-size:13px;">×</span> <span style="color:#0284c7;">${showProfit?fmt(B.profit,0):fmtInt(B.invoices)}</span></div>
+            <div class="kpi-foot">${showProfit?cmpDeltaHtml(A.profit, B.profit):cmpDeltaHtml(A.invoices, B.invoices)}</div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:12px;margin-bottom:14px;">
+          <div class="row-flex between" style="margin-bottom:8px;">
+            <h4 class="card-title" style="margin:0;">${d.showMonthlyChart ? 'مقارنة المبيعات الشهرية' : 'مقارنة قيمة مبيعات الأصناف'} — ${esc(d.periodLabel)}</h4>
+            <div class="fs-12"><span class="badge badge-primary">أ: ${esc(A.label)}</span> <span class="badge" style="background:rgba(2,132,199,0.12);color:#0284c7;">ب: ${esc(B.label)}</span></div>
+          </div>
+          ${chartBlock}
+        </div>
+
+        <div class="grid grid-2" style="gap:14px;">
+          <div class="card" style="padding:12px;">
+            <h4 class="card-title" style="margin:0 0 8px;">جدول المؤشرات الرئيسية (ب مقابل أ)</h4>
+            <div class="table-wrap"><table>
+              <thead><tr><th>المؤشر</th><th>أ: ${esc(A.label)}</th><th>ب: ${esc(B.label)}</th><th>الفرق (ب − أ)</th></tr></thead>
+              <tbody>
+                ${metricRows.map(m => `<tr>
+                  <td class="fw-700 fs-12">${m.label}</td>
+                  <td class="num-cell fw-700">${m.a}</td>
+                  <td class="num-cell fw-700">${m.b}</td>
+                  <td style="text-align:center;">${m.d}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table></div>
+          </div>
+
+          <div class="card" style="padding:12px;">
+            <h4 class="card-title" style="margin:0 0 8px;">تفصيل الأصناف المباعة (عبوات وقيمة)</h4>
+            <div class="table-wrap"><table>
+              <thead><tr><th>الصنف</th><th>عبوات (أ)</th><th>عبوات (ب)</th><th>فرق</th><th>قيمة (أ)</th><th>قيمة (ب)</th></tr></thead>
+              <tbody>
+                ${d.prodRows.map(p => `<tr>
+                  <td class="fw-700 fs-12">${esc(p.name)}</td>
+                  <td class="num-cell ${p.qtyA===0?'muted':''}">${fmtInt(p.qtyA)}</td>
+                  <td class="num-cell ${p.qtyB===0?'muted':''}">${fmtInt(p.qtyB)}</td>
+                  <td class="num-cell fw-700 ${p.diffQty>0?'text-ok':(p.diffQty<0?'text-err':'muted')}">${p.diffQty>0?'+':''}${fmtInt(p.diffQty)}</td>
+                  <td class="num-cell fs-12 muted">${fmt(p.valA,0)}</td>
+                  <td class="num-cell fs-12 muted">${fmt(p.valB,0)}</td>
+                </tr>`).join('')}
+              </tbody>
+              <tfoot><tr>
+                <td>الإجمالي</td>
+                <td class="num-cell">${fmtInt(totQtyA)}</td>
+                <td class="num-cell">${fmtInt(totQtyB)}</td>
+                <td class="num-cell">${totQtyB-totQtyA>0?'+':''}${fmtInt(totQtyB-totQtyA)}</td>
+                <td class="num-cell">${fmt(totValA,0)}</td>
+                <td class="num-cell">${fmt(totValB,0)}</td>
+              </tr></tfoot>
+            </table></div>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -4382,26 +5047,28 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>اسم المندوب</th><th>المحافظة / الخط</th><th>الموبايل</th><th>تحصيلات</th><th>مصروفات</th><th>العهدة</th><th>إجراءات</th></tr></thead>
+            <thead><tr><th>اسم المندوب</th><th>المحافظة / الخط</th><th>الموبايل</th><th>الهدف الشهري</th><th>العمولة %</th><th>تحصيلات</th><th>العهدة</th><th>إجراءات</th></tr></thead>
             <tbody>
               ${DB.reps.map((r, i) => {
                 const col = DB.collections.filter(c=>c.rep===r.name).reduce((a,c)=>a+(Number(c.amount)||0), 0);
                 const exp = DB.expenses.filter(e=>e.rep===r.name).reduce((a,e)=>a+(Number(e.amount)||0), 0);
                 const hov = DB.handovers.filter(h=>h.rep===r.name).reduce((a,h)=>a+(Number(h.amount)||0), 0);
                 const cust = col - exp - hov;
+                const basisAr = r.commissionBasis === 'sales' ? 'بيع' : 'تحصيل';
                 return `<tr>
                   <td class="fw-700">${esc(r.name)}</td>
                   <td>${esc(r.governorate||'—')}</td>
                   <td class="ltr">${esc(r.phone||'—')}</td>
+                  <td class="num-cell">${Number(r.target)>0?fmt(r.target,0):'—'}</td>
+                  <td class="num-cell">${Number(r.commissionPct)>0?`${Number(r.commissionPct)}% <span class="fs-12 muted">(${basisAr})</span>`:'—'}</td>
                   <td class="num-cell text-ok">${fmt(col,0)}</td>
-                  <td class="num-cell text-err">${fmt(exp,0)}</td>
                   <td class="num-cell fw-700 ${cust>0?'text-warn':'text-ok'}">${fmt(cust,0)}</td>
                   <td style="white-space:nowrap;">
                     <button class="btn btn-sm" onclick="openRepModal(${i})">تعديل</button>
                     <button class="btn btn-sm btn-danger" onclick="deleteRep(${i})">حذف</button>
                   </td>
                 </tr>`;
-              }).join('') || '<tr><td colspan="7" class="empty-state">لا يوجد مناديب مسجلون</td></tr>'}
+              }).join('') || '<tr><td colspan="8" class="empty-state">لا يوجد مناديب مسجلون</td></tr>'}
             </tbody>
           </table>
         </div>
@@ -4540,7 +5207,17 @@
         <div class="field"><label>اسم المندوب *</label><input id="rp_name" value="${esc(r?r.name:'')}" placeholder="مثال: محمد علي" /></div>
         <div class="field"><label>المحافظة / خط السير</label><input id="rp_gov" list="dlGovs" value="${esc(r?r.governorate:'')}" placeholder="مثال: ق & م أو الشرقيه" /></div>
         <div class="field"><label>رقم الموبايل / واتساب</label><input id="rp_phone" class="ltr" value="${esc(r?(r.phone||''):'')}" placeholder="010xxxxxxxx" /></div>
-        <div class="fs-12 muted">سيأخذ المندوب تلقائياً: كارت عهدة، مخزن خاص به، وظهور مباشر في التحصيل والمصروفات وتسليم البضاعة والتسليمات.</div>
+        <div class="grid grid-3" style="gap:8px;">
+          <div class="field"><label>الهدف الشهري (Target ج.م)</label><input id="rp_target" type="number" min="0" step="100" value="${r && r.target ? r.target : ''}" placeholder="مثال: 100000" /></div>
+          <div class="field"><label>نسبة العمولة (%)</label><input id="rp_commPct" type="number" min="0" max="100" step="0.25" value="${r && r.commissionPct ? r.commissionPct : ''}" placeholder="مثال: 2" /></div>
+          <div class="field"><label>أساس العمولة</label>
+            <select id="rp_commBasis">
+              <option value="collections" ${(!r || r.commissionBasis !== 'sales')?'selected':''}>التحصيل الفعلي (الأفضل)</option>
+              <option value="sales" ${(r && r.commissionBasis === 'sales')?'selected':''}>إجمالي المبيعات</option>
+            </select>
+          </div>
+        </div>
+        <div class="fs-12 muted">سيأخذ المندوب تلقائياً: كارت عهدة، مخزن خاص به، حساب التارجت والعمولة تلقائياً في تقرير المناديب، وظهور مباشر في التحصيل والمصروفات وتسليم البضاعة.</div>
       </div>
     `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveRep(${idx===null?'null':idx})">💾 حفظ</button>`, true);
   }
@@ -4548,13 +5225,19 @@
     const name = document.getElementById('rp_name').value.trim();
     const governorate = document.getElementById('rp_gov').value.trim();
     const phone = document.getElementById('rp_phone').value.trim();
+    const target = Math.max(0, parseFloat(document.getElementById('rp_target')?.value) || 0);
+    const commissionPct = Math.max(0, Math.min(100, parseFloat(document.getElementById('rp_commPct')?.value) || 0));
+    const commissionBasis = (document.getElementById('rp_commBasis')?.value === 'sales') ? 'sales' : 'collections';
     if (!name) { toast('أدخل اسم المندوب'); return; }
     if (idx === null) {
       if (DB.reps.some(x => x.name === name)) { toast('المندوب موجود بالفعل'); return; }
-      DB.reps.push({ name, governorate, phone });
+      DB.reps.push({ name, governorate, phone, target, commissionPct, commissionBasis });
+      logAudit('إضافة', 'مندوب', `إضافة مندوب: ${name}`, `خط: ${governorate||'—'} | هدف شهري: ${fmt(target,0)} | عمولة: ${commissionPct}% (${commissionBasis==='sales'?'بيع':'تحصيل'})`);
     } else {
-      const oldName = DB.reps[idx].name;
-      DB.reps[idx] = { name, governorate, phone };
+      const oldRep = DB.reps[idx];
+      const oldName = oldRep.name;
+      DB.reps[idx] = { ...oldRep, name, governorate, phone, target, commissionPct, commissionBasis };
+      logAudit('تعديل', 'مندوب', `تعديل بيانات المندوب: ${name}`, `قبل: هدف ${fmt(oldRep.target||0,0)} / ${oldRep.commissionPct||0}% ← بعد: هدف ${fmt(target,0)} / ${commissionPct}%`);
       if (oldName !== name) {
         // Rename references seamlessly so history stays intact!
         DB.collections.forEach(c => { if (c.rep === oldName) { c.rep = name; enqueueSync('collections', c.id, c, false); } });
@@ -4575,6 +5258,7 @@
     const r = DB.reps[idx];
     if (!r) return;
     if (!confirm(`حذف المندوب "${r.name}" من القائمة؟ (الحركات القديمة ستبقى محفوظة في السجلات)`)) return;
+    logAudit('حذف', 'مندوب', `حذف المندوب: ${r.name}`, `خط: ${r.governorate||'—'}`);
     DB.reps.splice(idx, 1);
     syncLists();
     await saveDB();
@@ -5290,13 +5974,21 @@
 
         if (hasFooterSig && !landscape && sumY < H - 230) {
           const sigY = H - 180;
-          pdfText(ctx, 'مندوب البيع', W - PAD - 120, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
-          pdfText(ctx, 'مدير البيع / الحسابات', W/2, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
-          pdfText(ctx, 'استلمت بحالة جيدة', PAD + 140, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
           ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.4;
-          [[W-PAD-220,W-PAD-20],[W/2-110,W/2+110],[PAD+20,PAD+260]].forEach(([x1,x2])=>{
-            ctx.beginPath(); ctx.moveTo(x1, sigY+40); ctx.lineTo(x2, sigY+40); ctx.stroke();
-          });
+          if (Array.isArray(doc.sigLabels) && doc.sigLabels.length === 2) {
+            pdfText(ctx, doc.sigLabels[0], W - PAD - 210, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
+            pdfText(ctx, doc.sigLabels[1], PAD + 210, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
+            [[W-PAD-360, W-PAD-60], [PAD+60, PAD+360]].forEach(([x1,x2])=>{
+              ctx.beginPath(); ctx.moveTo(x1, sigY+46); ctx.lineTo(x2, sigY+46); ctx.stroke();
+            });
+          } else {
+            pdfText(ctx, 'مندوب البيع', W - PAD - 120, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
+            pdfText(ctx, 'مدير البيع / الحسابات', W/2, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
+            pdfText(ctx, 'استلمت بحالة جيدة', PAD + 140, sigY, { align: 'center', font: 'bold 20px "Segoe UI", Tahoma, Arial, sans-serif', color: '#334155' });
+            [[W-PAD-220,W-PAD-20],[W/2-110,W/2+110],[PAD+20,PAD+260]].forEach(([x1,x2])=>{
+              ctx.beginPath(); ctx.moveTo(x1, sigY+40); ctx.lineTo(x2, sigY+40); ctx.stroke();
+            });
+          }
         }
       }
 
@@ -5459,6 +6151,46 @@
           { label: 'إجمالي المرتجع المخصوم (ج.م)', value: fmt(r.total), color: '#d97706' },
           { label: 'حالة البضاعة', value: r.condition==='good' ? ('سليم → '+(r.warehouse||'الرئيسي')) : 'هالك / إكسباير', color: r.condition==='good'?'#059669':'#dc2626' },
           { label: 'صافي مديونية العميل (ج.م)', value: fmt(bal.balance), color: '#0f766e' },
+        ]
+      };
+    }
+
+    // 2c. Rep Goods Delivery / Handover Voucher PDF (STRICTLY NO prices, NO costs, NO CR/TaxID!)
+    if (kind === 'delivery') {
+      const list = [...(DB.stockMovements.repDeliveries || [])].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+      const rec = String(ref).startsWith('idx:')
+        ? list[parseInt(String(ref).slice(4), 10)]
+        : (list.find(x => eqId(x.id, ref)) || list[0]);
+      if (!rec) return null;
+      const entries = Object.entries(rec.items || {}).filter(([,v]) => Number(v) > 0);
+      const totalUnits = entries.reduce((a, [,v]) => a + (Number(v) || 0), 0);
+      const rows = entries.map(([k, v], i) => [String(i + 1), prodName(k), fmtInt(v), 'سليم / مطابق']);
+      rows.push(['', 'إجمالي العبوات المسلّمة', fmtInt(totalUnits), `${entries.length} صنف`]);
+      const repName = rec.rep || 'مندوب';
+      return {
+        fileName: `Bonita-Delivery-${String(rec.id || rec.date).replace(/[^a-zA-Z0-9_-]/g,'')}.pdf`,
+        phone: (DB.reps.find(r => r.name === repName) || {}).phone || '',
+        title: 'إذن تسليم / استلام بضاعة لمندوب',
+        docNoLabel: 'رقم الإذن', docNo: String(rec.id || rec.date),
+        date: rec.date || todayStr(),
+        customer: `المندوب المستلم: ${repName}`,
+        address: rec.notes ? `ملاحظات: ${rec.notes}` : 'التسليم من المخزن الرئيسي — بدون أسعار',
+        warehouse: 'المخزن الرئيسي ← ' + repName,
+        isInvoice: true, showTaxInfo: false, hasTotalRow: true, accentLastCol: false,
+        sigLabels: ['توقيع المسلّم (أمين المخزن)', 'توقيع المستلم (المندوب)'],
+        footerNote: 'يُعتمد هذا الإذن كسند عهدة بضاعة للمندوب بعد التوقيع من الطرفين.',
+        textFallback: () => `*إذن تسليم بضاعة — ${DB.meta.companyAr}*\nالتاريخ: ${rec.date}\nمن: المخزن الرئيسي\nإلى المندوب: *${repName}*\n` + entries.map(([k,v])=>`• ${prodName(k)}: ${fmtInt(v)} عبوة`).join('\n') + `\n*إجمالي العبوات: ${fmtInt(totalUnits)}*${rec.notes?'\nملاحظات: '+rec.notes:''}`,
+        columns: equalCols([
+          { label: 'م', w: 10, dir: 'ltr' },
+          { label: 'اسم الصنف', w: 46, align: 'right' },
+          { label: 'الكمية (عبوة)', w: 20, dir: 'ltr' },
+          { label: 'الحالة / ملاحظة', w: 24, align: 'center' },
+        ]),
+        rows,
+        summary: [
+          { label: 'عدد الأصناف', value: String(entries.length), color: '#0f172a' },
+          { label: 'إجمالي العبوات المسلّمة', value: fmtInt(totalUnits) + ' عبوة', color: '#0f766e' },
+          { label: 'المستلم (المندوب)', value: repName, color: '#0284c7' },
         ]
       };
     }
@@ -5658,7 +6390,7 @@
     }
 
     // -- Monthly Reports (ALL 5 sub-tabs: yearly, products, customers, centers, regions!) --
-    if (page === 'reports') {
+    if (page === 'reports' && STATE.reportTab !== 'reps') {
       if (STATE.reportTab === 'yearly') {
         const years = getAllYears().sort((a,b)=>a-b);
         const sMat = {}, cMat = {};
@@ -6081,12 +6813,32 @@
         textFallback: () => `*تقرير المندوب: ${repSel==='all'?'الكل':repSel} (${mTitle})*\nالمبيعات: ${fmt(totS,0)}\nالتحصيلات: ${fmt(totC,0)}\nالمرتجعات: ${fmt(totR,0)}\nالمصروفات: ${fmt(totE,0)}\nالمتبقي: *${fmt(totS-totC-totR,0)} ج.م*`,
         columns: equalCols([{label:'التاريخ',w:14,dir:'ltr'},{label:'العميل',w:30,align:'right'},{label:'المنطقة',w:20},{label:'المندوب',w:16},{label:'الإجمالي',w:20,dir:'ltr'}]),
         rows,
-        summary: [
-          { label: 'إجمالي المبيعات', value: fmt(totS,0), sub: `${rSales.length} فاتورة`, color: '#0f172a' },
-          { label: 'إجمالي التحصيلات', value: fmt(totC,0), sub: `${rCols.length} حركة`, color: '#059669' },
-          { label: 'المتبقي / المديونية', value: fmt(totS-totC-totR,0), sub: totR>0?`بعد مرتجعات: ${fmt(totR,0)} (${rRets.length})`:'مبيعات − تحصيلات', color: (totS-totC-totR)>0?'#d97706':'#059669' },
-          { label: 'مصروفات المناديب', value: fmt(totE,0), sub: repSel!=='all'?`العهدة الحالية: ${fmt(getRepCustody(repSel).custody,0)}`:'كل المناديب', color: '#dc2626' },
-        ]
+        summary: (() => {
+          const base = [
+            { label: 'إجمالي المبيعات', value: fmt(totS,0), sub: `${rSales.length} فاتورة`, color: '#0f172a' },
+            { label: 'إجمالي التحصيلات', value: fmt(totC,0), sub: `${rCols.length} حركة`, color: '#059669' },
+            { label: 'المتبقي / المديونية', value: fmt(totS-totC-totR,0), sub: totR>0?`بعد مرتجعات: ${fmt(totR,0)} (${rRets.length})`:'مبيعات − تحصيلات', color: (totS-totC-totR)>0?'#d97706':'#059669' },
+            { label: 'مصروفات المناديب', value: fmt(totE,0), sub: repSel!=='all'?`العهدة الحالية: ${fmt(getRepCustody(repSel).custody,0)}`:'كل المناديب', color: '#dc2626' },
+          ];
+          if (repSel !== 'all') {
+            const cm = computeRepCommission(repSel, yr, mSel);
+            if (cm.effectiveTarget > 0 || cm.commissionPct > 0) {
+              base.push({ label: mSel?'الهدف الشهري':'الهدف السنوي', value: cm.effectiveTarget>0?fmt(cm.effectiveTarget,0):'—', sub: `الأساس: ${cm.basisLabel}`, color: '#334155' });
+              base.push({ label: 'المحقق / الإنجاز', value: cm.effectiveTarget>0?`${cm.achievePct.toFixed(1)}%`:fmt(cm.achieved,0), sub: `${fmt(cm.achieved,0)} ج.م`, color: '#0284c7' });
+              base.push({ label: `نسبة العمولة`, value: `${cm.commissionPct}%`, sub: cm.basisLabel, color: '#475569' });
+              base.push({ label: 'العمولة المستحقة', value: fmt(cm.commission,2) + ' ج.م', sub: mTitle, color: '#059669' });
+            }
+          } else {
+            const cList = DB.reps.map(r => computeRepCommission(r, yr, mSel));
+            const tTot = cList.reduce((a,x)=>a+x.effectiveTarget,0);
+            const cTot = cList.reduce((a,x)=>a+x.commission,0);
+            if (tTot > 0 || cTot > 0) {
+              base.push({ label: 'إجمالي التارجت', value: tTot>0?fmt(tTot,0):'—', sub: mTitle, color: '#334155' });
+              base.push({ label: 'إجمالي العمولات المستحقة', value: fmt(cTot,2) + ' ج.م', sub: `${cList.length} مندوب`, color: '#059669' });
+            }
+          }
+          return base;
+        })()
       };
     }
 
@@ -6132,6 +6884,77 @@
         textFallback: () => `*أرصدة بداية المدة — ${DB.meta.companyAr}*\nالخزنة: ${fmt(ob.safeBalance||0)} ج.م`,
         columns: equalCols([{label:'الصنف / البند',w:60,align:'right'},{label:'الرصيد الافتتاحي',w:40,dir:'ltr'}]),
         rows, summary: [{label:'رصيد الخزنة الافتتاحي',value:fmt(ob.safeBalance||0)+' ج.م',color:'#0f766e'}]
+      };
+    }
+
+    // -- Compare Module PDF (full top KPIs + product table, NO CR/TaxID!) --
+    if (page === 'compare') {
+      const d = computeComparisonData();
+      const A = d.sideA, B = d.sideB;
+      const totQtyA = d.prodRows.reduce((x, r) => x + r.qtyA, 0);
+      const totQtyB = d.prodRows.reduce((x, r) => x + r.qtyB, 0);
+      const totValA = d.prodRows.reduce((x, r) => x + r.valA, 0);
+      const totValB = d.prodRows.reduce((x, r) => x + r.valB, 0);
+      const rows = d.prodRows.map(p => [
+        p.name, fmtInt(p.qtyA), fmtInt(p.qtyB),
+        (p.diffQty>0?'+':'') + fmtInt(p.diffQty),
+        fmt(p.valA,0), fmt(p.valB,0),
+        cmpDeltaText(p.valA, p.valB)
+      ]);
+      rows.push(['الإجمالي', fmtInt(totQtyA), fmtInt(totQtyB), (totQtyB-totQtyA>0?'+':'')+fmtInt(totQtyB-totQtyA), fmt(totValA,0), fmt(totValB,0), cmpDeltaText(totValA, totValB)]);
+      return {
+        fileName: `Bonita-Compare-${d.mode}-${todayStr()}.pdf`, phone: '', landscape: true,
+        title: `مقارنة ${d.modeLabel}: ${A.label} × ${B.label}`,
+        docNoLabel: 'الفترة', docNo: d.periodLabel,
+        subtitle: `عدد الفواتير: ${A.invoices} مقابل ${B.invoices} | التحصيل: ${A.colPct.toFixed(1)}% مقابل ${B.colPct.toFixed(1)}%`,
+        date: todayStr(), hasTotalRow: true, accentLastCol: true, hideSignatures: true, showTaxInfo: false,
+        textFallback: () => `*مقارنة ${d.modeLabel} — ${DB.meta.companyAr}*\n(${A.label}) مقابل (${B.label})\nالمبيعات: ${fmt(A.sales,0)} × ${fmt(B.sales,0)}\nالتحصيلات: ${fmt(A.cols,0)} × ${fmt(B.cols,0)}\nالفواتير: ${A.invoices} × ${B.invoices}`,
+        columns: equalCols([
+          { label: 'اسم الصنف', w: 22, align: 'right' },
+          { label: `عبوات (${A.label})`, w: 12, dir: 'ltr' },
+          { label: `عبوات (${B.label})`, w: 12, dir: 'ltr' },
+          { label: 'فرق العبوات', w: 11, dir: 'ltr' },
+          { label: `قيمة (${A.label})`, w: 13, dir: 'ltr' },
+          { label: `قيمة (${B.label})`, w: 13, dir: 'ltr' },
+          { label: 'التغير (ب − أ)', w: 17, dir: 'ltr' },
+        ]),
+        rows,
+        summary: [
+          { label: `المبيعات (أ × ب)`, value: `${fmt(A.sales,0)} × ${fmt(B.sales,0)}`, sub: `التغير: ${cmpDeltaText(A.sales, B.sales)}`, color: '#0f172a' },
+          { label: `التحصيلات (أ × ب)`, value: `${fmt(A.cols,0)} × ${fmt(B.cols,0)}`, sub: `التغير: ${cmpDeltaText(A.cols, B.cols)}`, color: '#059669' },
+          { label: `نسبة التحصيل (أ × ب)`, value: `${A.colPct.toFixed(1)}% × ${B.colPct.toFixed(1)}%`, sub: `الفواتير: ${A.invoices} × ${B.invoices}`, color: '#0284c7' },
+          { label: can('costs_profits')?'الربح التقديري (أ × ب)':'المرتجعات (أ × ب)', value: can('costs_profits')?`${fmt(A.profit,0)} × ${fmt(B.profit,0)}`:`${fmt(A.returns,0)} × ${fmt(B.returns,0)}`, sub: can('costs_profits')?cmpDeltaText(A.profit, B.profit):cmpDeltaText(A.returns, B.returns), color: '#0f766e' },
+        ]
+      };
+    }
+
+    // -- Audit Log PDF (Admin only, NO tax info!) --
+    if (page === 'audit') {
+      const list = getFilteredAuditLogs().slice(0, 150);
+      const addCnt = list.filter(r=>r.action==='إضافة').length;
+      const editCnt = list.filter(r=>r.action==='تعديل').length;
+      const delCnt = list.filter(r=>r.action==='حذف').length;
+      const rows = list.map(r => [`${r.date} ${r.time||''}`, r.user||'—', r.action, r.section, r.summary, r.details||'—']);
+      return {
+        fileName: `Bonita-Audit-Log-${todayStr()}.pdf`, phone: '', landscape: true,
+        title: `سجل المراقبة والتعديلات (${list.length} حركة)`, docNoLabel: 'التاريخ', docNo: todayStr(),
+        date: todayStr(), hideSignatures: true, showTaxInfo: false,
+        textFallback: () => `*سجل المراقبة — ${DB.meta.companyAr}*\nالعدد: ${list.length} | إضافة: ${addCnt} | تعديل: ${editCnt} | حذف: ${delCnt}`,
+        columns: equalCols([
+          { label: 'التاريخ والوقت', w: 14, dir: 'ltr' },
+          { label: 'المستخدم', w: 13 },
+          { label: 'الإجراء', w: 8 },
+          { label: 'القسم', w: 12 },
+          { label: 'الملخص', w: 26, align: 'right' },
+          { label: 'قبل / بعد', w: 27, align: 'right' },
+        ]),
+        rows,
+        summary: [
+          { label: 'إجمالي العمليات', value: String(list.length), color: '#0f172a' },
+          { label: 'إضافة', value: String(addCnt), color: '#059669' },
+          { label: 'تعديل', value: String(editCnt), color: '#d97706' },
+          { label: 'حذف', value: String(delCnt), color: '#dc2626' },
+        ]
       };
     }
 
@@ -6659,7 +7482,7 @@
     const q = (f.q || '').trim().toLowerCase();
     const yrPrefix = String(STATE.year) + '-';
     return filterByRepScope(ensureReturns(), 'ret').filter(r => {
-      if (!f.allYears && r.date && !r.date.startsWith(yrPrefix)) return false;
+      if (!f.allYears && (!r.date || !r.date.startsWith(yrPrefix))) return false;
       if (f.month && r.date && !r.date.startsWith(yrPrefix + f.month)) return false;
       if (f.condition && r.condition !== f.condition) return false;
       if (f.warehouse) {
@@ -7028,8 +7851,15 @@
     };
     const arr = ensureReturns();
     const idx = arr.findIndex(x => eqId(x.id, rec.id));
+    const _oldRet = idx >= 0 ? arr[idx] : null;
     if (idx >= 0) arr[idx] = rec; else arr.push(rec);
     await syncReturnToSupabase(rec, false);
+    logAudit(
+      _oldRet ? 'تعديل' : 'إضافة',
+      'مرتجع / هالك',
+      `${rec.customer} — ${rec.condition==='good'?'سليم':'هالك'} (${fmt(rec.total)} ج.م)`,
+      `${_oldRet ? `قبل: ${fmt(_oldRet.total)} ← بعد: ${fmt(rec.total)} | ` : ''}${rec.condition==='good' ? 'مخزن: '+(rec.warehouse||'الرئيسي') : 'لا يعاد للمخزن'} | ${summarizeItemsBrief(rec.items)}`
+    );
     await saveDB();
     refreshDatalists();
     closeModal();
@@ -7047,6 +7877,7 @@
     if (!confirm(`حذف هذا المرتجع (${r.customer} — ${fmt(r.total)} ج.م)؟ سيتم عكس أثره على المديونية والمخزن فوراً.`)) return;
     DB.returns = arr.filter(x => !eqId(x.id, id));
     await syncReturnToSupabase(r, true);
+    logAudit('حذف', 'مرتجع / هالك', `حذف مرتجع ${r.customer} — ${fmt(r.total)} ج.م (${r.date})`, `${r.condition==='good'?'سليم':'هالك'} | ${summarizeItemsBrief(r.items)}`);
     await saveDB();
     refreshAllOpenPanes();
     toast('تم حذف المرتجع وتحديث الأرصدة');
@@ -8032,6 +8863,7 @@ end $$;
       expenses: DB.expenses,
       handovers: DB.handovers,
       returns: ensureReturns(),
+      auditLog: ensureAuditLog(),
       customers: DB.customers,
       costHistory: DB.costHistory,
       priceHistory: DB.priceHistory,
