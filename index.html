@@ -1260,9 +1260,34 @@
     }
     return Math.round(sum * 100) / 100;
   }
-  // Module2.bas yearly profit matrix (12 months × 9 products)
+  // Profit calculation mode: 'actual' (per-invoice real discount) | 'fixed' (legacy Excel 0.72 factor)
+  function getProfitMode() {
+    return (DB && DB.meta && DB.meta.profitMode === 'fixed') ? 'fixed' : 'actual';
+  }
+  function getSaleNetMult(sale) {
+    if (getProfitMode() === 'fixed') return Number(DB.meta.profitFactor) || 0.72;
+    let d = Number(sale && sale.discount) || 0;
+    let cd = Number(sale && sale.cashDiscount) || 0;
+    if (d > 1) d /= 100;
+    if (cd > 1) cd /= 100;
+    return Math.max(0, (1 - d) * (1 - cd));
+  }
+  function computeSaleGrossProfit(sale) {
+    if (!sale) return 0;
+    const mult = getSaleNetMult(sale);
+    let sum = 0;
+    for (const p of DB.products) {
+      const qty = Number((sale.items || {})[p.key]) || 0;
+      if (qty > 0) {
+        const up = getLatestPrice(p.key, sale.date);
+        const uc = getLatestCost(p.key, sale.date);
+        sum += (up * mult - uc) * qty;
+      }
+    }
+    return sum;
+  }
+  // Yearly profit matrix (12 months × products) — obeys getProfitMode()!
   function computeYearProfits(year) {
-    const factor = Number(DB.meta.profitFactor) || 0.72;
     const matrix = Array.from({ length: 12 }, () => {
       const o = {};
       for (const p of DB.products) o[p.key] = 0;
@@ -1273,12 +1298,13 @@
       if (!s.date || !s.date.startsWith(yrPrefix)) continue;
       const m = parseInt(s.date.slice(5, 7), 10) - 1;
       if (m < 0 || m > 11) continue;
+      const mult = getSaleNetMult(s);
       for (const p of DB.products) {
-        const qty = Number(s.items[p.key]) || 0;
+        const qty = Number((s.items || {})[p.key]) || 0;
         if (qty > 0) {
           const up = getLatestPrice(p.key, s.date);
           const uc = getLatestCost(p.key, s.date);
-          matrix[m][p.key] += (up * factor - uc) * qty;
+          matrix[m][p.key] += (up * mult - uc) * qty;
         }
       }
     }
@@ -2466,7 +2492,7 @@
         <table>
           <thead>
             <tr>
-              <th>#</th><th>التاريخ</th><th>العميل</th><th>المدينة</th><th>المخزن</th><th>الأصناف</th><th>الخصم</th><th>الإجمالي</th><th>إجراءات</th>
+              <th>#</th><th>التاريخ</th><th>العميل</th><th>المدينة</th><th>المخزن</th><th>الأصناف</th><th>الخصم</th><th>الإجمالي</th>${can('costs_profits')?'<th>الربح</th>':''}<th>إجراءات</th>
             </tr>
           </thead>
           <tbody>
@@ -2486,6 +2512,7 @@
                 <td class="fs-12" style="max-width:260px;">${esc(summary || '—')}</td>
                 <td class="num-cell">${fmtPct(s.discount)}${s.cashDiscount ? ` <span class="muted">+${fmtPct(s.cashDiscount)}</span>` : ''}</td>
                 <td class="num-cell fw-800">${fmt(s.total)}</td>
+                ${can('costs_profits') ? (()=>{ const _p = computeSaleGrossProfit(s); return `<td class="num-cell fw-700 ${_p>=0?'text-ok':'text-err'}" title="ربح الفاتورة ${getProfitMode()==='actual'?'بالخصم الفعلي':'بالمعامل الثابت'}">${fmt(_p,0)}</td>`; })() : ''}
                 <td style="white-space:nowrap;">
                   ${can('whatsapp_export') ? `<button class="btn btn-sm btn-wa" onclick="openWaPdfModal('sale','${esc(s.id)}')" title="إرسال الفاتورة PDF على واتساب للطباعة">واتساب PDF</button>` : ''}
                   ${can('edit_delete_invoices') ? `<button class="btn btn-sm" onclick="openSaleModal('${esc(s.id)}')">تعديل</button>
@@ -3389,12 +3416,26 @@
           </div>
         </div>
 
-        <div class="row-flex between" style="margin-bottom:10px;flex-wrap:wrap;gap:6px;">
-          <div class="fs-12 muted">تفصيل أرباح المبيعات حسب الصنف (مطابق لـ <code>UpdateProfits</code> قبل الخصومات): <code>(السعر الساري × ${DB.meta.profitFactor} − التكلفة السارية) × الكمية</code></div>
-          <label class="row-flex fs-12 fw-700" style="gap:6px;">
-            معامل الصافي:
-            <input type="number" step="0.01" min="0.1" max="1" value="${DB.meta.profitFactor}" style="width:74px;padding:4px 6px;" onchange="updateProfitFactor(this.value)" />
-          </label>
+        <div class="row-flex between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+          <div>
+            <h4 class="card-title" style="margin:0 0 2px;">تفصيل أرباح المبيعات حسب الصنف (${yr})</h4>
+            <div class="fs-12 muted">${getProfitMode()==='actual'
+              ? 'قبل الخصومات الأخرى — <strong>حسب الخصم الفعلي لكل فاتورة</strong>: <code>(السعر وقت الفاتورة × صافي الخصم الفعلي − التكلفة وقت الفاتورة) × الكمية</code>'
+              : `قبل الخصومات (مطابق للإكسيل القديم): <code>(السعر الساري × ${DB.meta.profitFactor} − التكلفة السارية) × الكمية</code>`}</div>
+          </div>
+          <div class="row-flex no-print" style="gap:8px;flex-wrap:wrap;">
+            <label class="row-flex fs-12 fw-700" style="gap:6px;">
+              طريقة الحساب:
+              <select style="width:auto;min-width:190px;padding:4px 8px;" onchange="updateProfitMode(this.value)">
+                <option value="actual" ${getProfitMode()==='actual'?'selected':''}>الخصم الفعلي لكل فاتورة (الأدق)</option>
+                <option value="fixed" ${getProfitMode()==='fixed'?'selected':''}>معامل ثابت (${DB.meta.profitFactor}) — إكسيل قديم</option>
+              </select>
+            </label>
+            <label class="row-flex fs-12 fw-700" style="gap:6px;" title="يُستخدم لأرباح المخزن الحالي وللوضع الثابت">
+              معامل المخزن/الثابت:
+              <input type="number" step="0.01" min="0.1" max="1" value="${DB.meta.profitFactor}" style="width:70px;padding:4px 6px;" onchange="updateProfitFactor(this.value)" />
+            </label>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -3497,6 +3538,13 @@
   async function updateProfitFactor(v) {
     const n = parseFloat(v);
     if (n > 0 && n <= 1) { DB.meta.profitFactor = n; enqueueSync('settings', 'meta', DB.meta, false); await saveDB(); renderView(); }
+  }
+  async function updateProfitMode(mode) {
+    DB.meta.profitMode = (mode === 'fixed') ? 'fixed' : 'actual';
+    enqueueSync('settings', 'meta', DB.meta, false);
+    await saveDB();
+    toast(DB.meta.profitMode === 'actual' ? 'تم التبديل إلى حساب الربح بالخصم الفعلي لكل فاتورة ✓' : 'تم التبديل إلى المعامل الثابت (' + DB.meta.profitFactor + ')');
+    renderView();
   }
   function openPriceCostModal(kind, editId = null) {
     const isPrice = kind === 'price';
@@ -4349,7 +4397,7 @@
           const lineVal = q * lp * discMult;
           byProd[p.key].qty += q;
           byProd[p.key].val += lineVal;
-          profit += q * ((lp * (DB.meta.profitFactor || 0.72)) - lc);
+          profit += q * ((lp * getSaleNetMult(s)) - lc);
         }
       }
     }
@@ -6214,8 +6262,465 @@
     ctx.restore();
   }
 
+
+  // =========================================================================
+  // V18: UNIVERSAL FULL-SCREEN MULTI-TABLE CAPTURE & A4 FLOW PDF RENDERER
+  // Captures ALL visible KPI cards + ALL visible tables (with headings,
+  // colspan expansion & totals rows) in exact screen order!
+  // =========================================================================
+  function bpCleanText(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.textContent || '';
+    if (node.nodeType !== 1) return '';
+    const cl = node.classList;
+    if (cl && cl.contains('no-print')) return '';
+    const tag = (node.tagName || '').toUpperCase();
+    if (tag === 'BUTTON' || tag === 'SCRIPT' || tag === 'STYLE' || tag === 'SVG') return '';
+    if (tag === 'INPUT') {
+      const tp = (node.type || '').toLowerCase();
+      if (tp === 'checkbox' || tp === 'radio' || tp === 'hidden' || tp === 'file') return '';
+      return String(node.value || '').trim();
+    }
+    if (tag === 'SELECT') {
+      const opt = node.options && node.selectedIndex >= 0 ? node.options[node.selectedIndex] : null;
+      return opt ? String(opt.textContent || '').trim() : String(node.value || '').trim();
+    }
+    let out = '';
+    const kids = node.childNodes || [];
+    for (let i = 0; i < kids.length; i++) {
+      const ch = kids[i];
+      const part = bpCleanText(ch);
+      if (part) out += (out && ch.nodeType === 1 ? ' ' : '') + part;
+    }
+    return out;
+  }
+  function bpNormCell(el) {
+    return bpCleanText(el).replace(/\s+/g, ' ').trim();
+  }
+  function bpIsHiddenEl(el) {
+    if (!el || !el.classList) return true;
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.classList && cur.classList.contains('no-print')) return true;
+      if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  function bpFindTableTitle(table, usedTitles) {
+    const wrap = (table.closest && table.closest('.table-wrap')) || table;
+    // 1. Walk backwards through siblings of table-wrap
+    let prev = wrap.previousElementSibling;
+    let steps = 0;
+    while (prev && steps < 4) {
+      steps++;
+      if (!prev.classList?.contains('no-print')) {
+        const tag = (prev.tagName || '').toUpperCase();
+        if (tag === 'H2' || tag === 'H3' || tag === 'H4' || prev.classList?.contains('card-title')) {
+          const t = bpNormCell(prev);
+          if (t && !usedTitles.has(t)) { usedTitles.add(t); return t; }
+        }
+        const inner = prev.querySelector && prev.querySelector('.card-title, h2, h3, h4');
+        if (inner && !bpIsHiddenEl(inner)) {
+          const t = bpNormCell(inner);
+          if (t && !usedTitles.has(t)) { usedTitles.add(t); return t; }
+        }
+      }
+      prev = prev.previousElementSibling;
+    }
+    // 2. Check inside enclosing card header
+    const card = table.closest && table.closest('.card');
+    if (card) {
+      const h = card.querySelector('.card-title, h2, h3, h4');
+      if (h && !bpIsHiddenEl(h)) {
+        const t = bpNormCell(h);
+        if (t && !usedTitles.has(t)) { usedTitles.add(t); return t; }
+      }
+    }
+    return '';
+  }
+  function bpExpandRowCells(tr) {
+    const out = [];
+    const cells = tr.querySelectorAll(':scope > th, :scope > td');
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      const span = Math.max(1, parseInt(c.getAttribute('colspan') || '1', 10) || 1);
+      const isNoPrint = !!(c.classList && c.classList.contains('no-print'));
+      const txt = isNoPrint ? '' : bpNormCell(c);
+      const cls = c.className || '';
+      out.push({ txt, cls, isNoPrint, isFirstOfSpan: true, span });
+      for (let k = 1; k < span; k++) {
+        out.push({ txt: '', cls, isNoPrint, isFirstOfSpan: false, span: 1 });
+      }
+    }
+    return out;
+  }
+  function bpColorFromClass(el) {
+    if (!el) return '#0f172a';
+    const cls = String(el.className || '');
+    if (cls.includes('text-ok')) return '#059669';
+    if (cls.includes('text-err')) return '#dc2626';
+    if (cls.includes('text-warn')) return '#d97706';
+    if (cls.includes('text-primary')) return '#0f766e';
+    return '#0f172a';
+  }
+  function bpComputeColSpecs(headers, bodyRows, footRows) {
+    const n = headers.length;
+    const weights = headers.map((h, ci) => {
+      let len = Math.max(4, String(h || '').length);
+      const sampleCount = Math.min(bodyRows.length, 40);
+      for (let r = 0; r < sampleCount; r++) {
+        const s = String((bodyRows[r] && bodyRows[r][ci]) || '').length;
+        if (s > len) len = s;
+      }
+      for (let r = 0; r < footRows.length; r++) {
+        const s = String((footRows[r] && footRows[r][ci]) || '').length;
+        if (s > len) len = s;
+      }
+      return Math.min(34, Math.max(6, len));
+    });
+    const sumW = weights.reduce((a, b) => a + b, 0) || 1;
+    return headers.map((label, ci) => {
+      // Detect predominantly numeric/LTR columns
+      let numHits = 0, txtHits = 0;
+      const sampleCount = Math.min(bodyRows.length, 25);
+      for (let r = 0; r < sampleCount; r++) {
+        const v = String((bodyRows[r] && bodyRows[r][ci]) || '').trim();
+        if (!v || v === '—' || v === '-') continue;
+        if (/^[+\-−]?\d[\d,.\s/%:\-]*$/.test(v)) numHits++;
+        else txtHits++;
+      }
+      const isLtr = numHits > 0 && numHits >= txtHits;
+      return {
+        label,
+        frac: weights[ci] / sumW,
+        dir: isLtr ? 'ltr' : 'rtl',
+        align: isLtr ? 'center' : (ci === 0 || txtHits > 0 ? 'right' : 'center')
+      };
+    });
+  }
+  function captureActiveScreenModel(fallbackDoc, kind = 'page', ref = '') {
+    if (typeof document === 'undefined' || !document.querySelector) return fallbackDoc;
+    const pane = document.querySelector('.win-pane.active') || document.getElementById('mainContent');
+    if (!pane || !pane.querySelectorAll) return fallbackDoc;
+
+    // 1. Collect ALL visible KPI cards (exact order on screen!)
+    const kpis = [];
+    const kpiNodes = pane.querySelectorAll('.kpi-card');
+    for (let i = 0; i < kpiNodes.length; i++) {
+      const k = kpiNodes[i];
+      if (bpIsHiddenEl(k)) continue;
+      const lbl = bpNormCell(k.querySelector('.kpi-label'));
+      const valEl = k.querySelector('.kpi-value');
+      const val = bpNormCell(valEl);
+      const sub = bpNormCell(k.querySelector('.kpi-foot'));
+      if (!lbl && !val) continue;
+      kpis.push({ label: lbl, value: val || '—', sub, color: bpColorFromClass(valEl) });
+    }
+
+    // 2. Collect ALL visible tables (in exact DOM order, keeping EVERY table!)
+    const sections = [];
+    const usedTitles = new Set();
+    const tblNodes = pane.querySelectorAll('table');
+    for (let t = 0; t < tblNodes.length; t++) {
+      const tbl = tblNodes[t];
+      if (bpIsHiddenEl(tbl)) continue;
+      const theadTr = tbl.querySelector('thead tr');
+      if (!theadTr) continue;
+      const rawHdr = bpExpandRowCells(theadTr);
+      // Determine visible non-action columns
+      const keepIdx = [];
+      for (let ci = 0; ci < rawHdr.length; ci++) {
+        const h = rawHdr[ci];
+        if (h.isNoPrint) continue;
+        const tLow = h.txt.trim();
+        if (tLow === 'إجراءات' || tLow === 'حذف' || tLow === '') continue;
+        keepIdx.push(ci);
+      }
+      if (!keepIdx.length) continue;
+      const headers = keepIdx.map(ci => rawHdr[ci].txt);
+
+      const parseSectionRows = (selector) => {
+        const rows = [];
+        const trs = tbl.querySelectorAll(selector);
+        for (let r = 0; r < trs.length; r++) {
+          const tr = trs[r];
+          if (tr.classList && tr.classList.contains('no-print')) continue;
+          const expanded = bpExpandRowCells(tr);
+          // Skip empty-state colspan row only if we have better message
+          const vals = keepIdx.map(ci => (expanded[ci] ? expanded[ci].txt : ''));
+          if (vals.every(v => !v)) continue;
+          rows.push(vals);
+        }
+        return rows;
+      };
+      const bodyRows = parseSectionRows('tbody > tr');
+      const footRows = parseSectionRows('tfoot > tr');
+      const title = bpFindTableTitle(tbl, usedTitles) || (sections.length === 0 ? '' : `جدول ${sections.length + 1}`);
+      const cols = bpComputeColSpecs(headers, bodyRows, footRows);
+      sections.push({ title, columns: cols, rows: bodyRows, footRows });
+    }
+
+    if (!kpis.length && !sections.length) return fallbackDoc;
+
+    // 3. Determine clean screen title + active tab label
+    const baseTitle = (fallbackDoc && fallbackDoc.title)
+      ? fallbackDoc.title
+      : (viewLabel(STATE.view) + ` (${STATE.year})`);
+    const activeTabEl = pane.querySelector('.tab-btn.active');
+    const activeTabTxt = activeTabEl ? bpNormCell(activeTabEl) : '';
+    const title = (fallbackDoc && fallbackDoc.title)
+      ? fallbackDoc.title
+      : (activeTabTxt ? `${viewLabel(STATE.view)} — ${activeTabTxt}` : baseTitle);
+    const maxCols = sections.reduce((m, s) => Math.max(m, s.columns.length), 0);
+    const landscape = (maxCols >= 7) || (fallbackDoc && fallbackDoc.landscape);
+    const cust = (kind === 'statement' && ref) ? ref : (fallbackDoc && fallbackDoc.customer) || '';
+    const subBits = [];
+    if (kpis.length) subBits.push(`${kpis.length} بطاقة ملخص`);
+    if (sections.length) subBits.push(`${sections.length} ${sections.length === 1 ? 'جدول' : 'جداول'}`);
+    subBits.push(`طباعة كاملة لكل محتوى الشاشة`);
+
+    return {
+      isMultiSection: true,
+      isInvoice: false,
+      showTaxInfo: false, // STRICT: NEVER show CR / TaxID on screens, reports, or statements!
+      landscape,
+      fileName: (fallbackDoc && fallbackDoc.fileName) || `Bonita-${STATE.view}-${todayStr()}.pdf`,
+      phone: (fallbackDoc && fallbackDoc.phone) || '',
+      title,
+      customer: cust,
+      subtitle: subBits.join('  •  '),
+      docNoLabel: 'التاريخ',
+      docNo: todayStr(),
+      date: todayStr(),
+      hideSignatures: true,
+      kpis,
+      sections,
+      footerNote: `${DB.meta.companyAr || 'بونيتا فارم'} — طباعة كاملة لمحتوى الشاشة`,
+      textFallback: (fallbackDoc && fallbackDoc.textFallback) || (() => `*${title} — ${DB.meta.companyAr}*`)
+    };
+  }
+
+  // Multi-Page A4 Continuous Flow Renderer for ALL captured screens (ALL KPIs + ALL Tables!)
+  function renderMultiSectionCanvases(doc) {
+    const landscape = !!doc.landscape;
+    const W = landscape ? 1754 : 1240;
+    const H = landscape ? 1240 : 1754;
+    const PAD = landscape ? 44 : 52;
+    const contentW = W - PAD * 2;
+    const FOOTER_Y = H - 30;
+    const SAFE_BOTTOM = H - 54;
+    const maxPages = doc.maxPages || 20;
+
+    const canvases = [];
+    let canvas = null, ctx = null, cy = 0;
+
+    const drawPageChrome = (isFirst) => {
+      canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      ctx = canvas.getContext('2d');
+      canvases.push(canvas);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#0f766e';
+      ctx.fillRect(0, 0, W, 12);
+
+      if (isFirst) {
+        // Real Bonita Pharm Logo + Phone ONLY (strictly NO CR / NO TaxID!)
+        const logoH = landscape ? 62 : 78;
+        const logoW = Math.round(logoH * (420 / 231));
+        const logoX = W - PAD - logoW, logoY = landscape ? 24 : 34;
+        if (LOGO_IMG && LOGO_IMG.complete && LOGO_IMG.naturalWidth > 0) {
+          ctx.drawImage(LOGO_IMG, logoX, logoY, logoW, logoH);
+        } else {
+          pdfText(ctx, DB.meta.company, W - PAD, logoY + logoH / 2, { font: 'bold 28px "Segoe UI", Arial, sans-serif', color: '#0f172a' });
+        }
+        pdfText(ctx, DB.meta.companyAr || 'بونيتا فارم', logoX - 16, logoY + logoH / 2, { font: `bold ${landscape?20:22}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f766e' });
+        pdfText(ctx, `ت: ${DB.meta.phone || ''}`, PAD, logoY + logoH / 2, { align: 'left', font: `bold ${landscape?18:20}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f172a' });
+
+        const bannerY = landscape ? 98 : 126;
+        const bannerH = landscape ? 72 : 96;
+        ctx.fillStyle = '#f0fdfa';
+        ctx.strokeStyle = '#99f6e4';
+        ctx.lineWidth = 2;
+        drawRoundedRect(ctx, PAD, bannerY, contentW, bannerH, 10);
+        ctx.fill(); ctx.stroke();
+
+        pdfText(ctx, doc.title, W - PAD - 18, bannerY + (landscape?24:31), { font: `bold ${landscape?22:24}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f766e', maxWidth: contentW - 260 });
+        pdfText(ctx, `${doc.docNoLabel || 'التاريخ'}: ${doc.docNo || todayStr()}`, PAD + 18, bannerY + (landscape?24:31), { align: 'left', font: `bold ${landscape?16:18}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#0f172a' });
+        const line2 = doc.customer ? `العميل: ${doc.customer}  •  ${doc.subtitle || ''}` : (doc.subtitle || '');
+        pdfText(ctx, line2, W - PAD - 18, bannerY + (landscape?51:67), { font: `${landscape?15:17}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#475569', maxWidth: contentW - 36 });
+        cy = bannerY + bannerH + 14;
+      } else {
+        pdfText(ctx, `${DB.meta.companyAr || 'بونيتا فارم'} — ${doc.title} (تابع)`, W - PAD, 44, { font: 'bold 19px "Segoe UI", Tahoma, Arial, sans-serif', color: '#0f766e', maxWidth: contentW - 180 });
+        pdfText(ctx, `صفحة ${canvases.length}`, PAD, 44, { align: 'left', font: 'bold 16px "Segoe UI", Tahoma, Arial, sans-serif', color: '#475569' });
+        ctx.strokeStyle = '#0f766e'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(PAD, 66); ctx.lineTo(W - PAD, 66); ctx.stroke();
+        cy = 82;
+      }
+    };
+
+    const ensureSpace = (neededH) => {
+      if (cy + neededH > SAFE_BOTTOM) {
+        if (canvases.length >= maxPages) return false;
+        drawPageChrome(false);
+      }
+      return true;
+    };
+
+    drawPageChrome(true);
+
+    // 1. Draw ALL KPI cards (4 per row on landscape / up to 4 on portrait, wraps cleanly!)
+    const kpis = doc.kpis || [];
+    if (kpis.length) {
+      const perRow = landscape ? 4 : Math.min(4, Math.max(1, kpis.length <= 3 ? kpis.length : 2));
+      const cardH = landscape ? 78 : 86;
+      const gapX = 10, gapY = 10;
+      for (let i = 0; i < kpis.length; i += perRow) {
+        if (!ensureSpace(cardH + gapY)) break;
+        const slice = kpis.slice(i, i + perRow);
+        const cw = (contentW - gapX * (slice.length - 1)) / slice.length;
+        slice.forEach((it, ci) => {
+          const cx = W - PAD - cw * (ci + 1) - gapX * ci;
+          ctx.fillStyle = '#f8fafc';
+          ctx.strokeStyle = '#cbd5e1';
+          ctx.lineWidth = 1.4;
+          drawRoundedRect(ctx, cx, cy, cw, cardH, 8);
+          ctx.fill(); ctx.stroke();
+          const hasSub = !!it.sub;
+          pdfText(ctx, it.label, cx + cw / 2, cy + (hasSub ? 18 : 26), { align: 'center', font: `bold ${landscape?13:14}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#475569', maxWidth: cw - 12 });
+          pdfText(ctx, it.value, cx + cw / 2, cy + (hasSub ? 44 : 56), { dir: 'ltr', align: 'center', font: `bold ${landscape?19:21}px "Segoe UI", Tahoma, Arial, sans-serif`, color: it.color || '#0f172a', maxWidth: cw - 12 });
+          if (hasSub) {
+            pdfText(ctx, it.sub, cx + cw / 2, cy + 67, { align: 'center', font: `${landscape?11:12}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#64748b', maxWidth: cw - 12 });
+          }
+        });
+        cy += cardH + gapY;
+      }
+      cy += 6;
+    }
+
+    // 2. Draw EVERY section / table sequentially across as many pages as needed!
+    const sections = doc.sections || [];
+    for (let sIdx = 0; sIdx < sections.length; sIdx++) {
+      const sec = sections[sIdx];
+      const cols = sec.columns;
+      const colCount = cols.length;
+      const hdrH = landscape ? 38 : 42;
+      const rowH = landscape ? 32 : 36;
+      const titleH = sec.title ? 30 : 0;
+
+      // Require enough room for title + header + at least 1 row
+      if (!ensureSpace(titleH + hdrH + rowH + 8)) break;
+
+      const drawSectionTitle = (cont) => {
+        if (!sec.title) return;
+        ctx.fillStyle = '#0f766e';
+        ctx.fillRect(W - PAD - 5, cy + 4, 5, 20);
+        pdfText(ctx, sec.title + (cont ? ' (تابع)' : ''), W - PAD - 14, cy + 14, {
+          font: `bold ${landscape?17:18}px "Segoe UI", Tahoma, Arial, sans-serif`,
+          color: '#0f172a', maxWidth: contentW - 24
+        });
+        cy += titleH;
+      };
+
+      const colRects = [];
+      let rx = W - PAD;
+      for (const c of cols) {
+        const cw = contentW * c.frac;
+        rx -= cw;
+        colRects.push({ ...c, x: rx, w: cw });
+      }
+      const hdrFontSz = colCount >= 12 ? (landscape ? 12 : 10) : (colCount >= 8 ? 14 : 16);
+      const bodyFontSz = colCount >= 12 ? (landscape ? 12 : 10) : (colCount >= 8 ? 13 : 15);
+
+      const drawTableHeader = () => {
+        ctx.fillStyle = '#0f766e';
+        ctx.fillRect(PAD, cy, contentW, hdrH);
+        for (const cr of colRects) {
+          pdfText(ctx, cr.label, cr.x + cr.w / 2, cy + hdrH / 2, {
+            align: 'center', color: '#ffffff',
+            font: `bold ${hdrFontSz}px "Segoe UI", Tahoma, Arial, sans-serif`,
+            maxWidth: cr.w - 6
+          });
+        }
+        cy += hdrH;
+      };
+
+      drawSectionTitle(false);
+      drawTableHeader();
+
+      const allRows = (sec.rows && sec.rows.length) ? sec.rows : [cols.map((_, i) => i === 0 ? '(لا توجد بيانات)' : '—')];
+      const footRows = sec.footRows || [];
+      const drawRow = (vals, rIdx, isTotal) => {
+        ctx.fillStyle = isTotal ? '#e6f7f4' : ((rIdx % 2 === 1) ? '#f8fafc' : '#ffffff');
+        ctx.fillRect(PAD, cy, contentW, rowH);
+        ctx.strokeStyle = isTotal ? '#0f766e' : '#cbd5e1';
+        ctx.lineWidth = isTotal ? 1.5 : 0.8;
+        ctx.strokeRect(PAD, cy, contentW, rowH);
+        colRects.forEach((cr, ci) => {
+          if (ci > 0) {
+            ctx.beginPath(); ctx.moveTo(cr.x + cr.w, cy); ctx.lineTo(cr.x + cr.w, cy + rowH); ctx.stroke();
+          }
+          const align = cr.align || 'center';
+          const tx = align === 'right' ? cr.x + cr.w - 6 : (align === 'left' ? cr.x + 6 : cr.x + cr.w / 2);
+          pdfText(ctx, vals[ci] ?? '', tx, cy + rowH / 2, {
+            dir: cr.dir || 'rtl', align,
+            font: `${(isTotal || ci === 0) ? 'bold ' : ''}${bodyFontSz}px "Segoe UI", Tahoma, Arial, sans-serif`,
+            color: isTotal ? '#0f766e' : '#0f172a',
+            maxWidth: cr.w - 8
+          });
+        });
+        cy += rowH;
+      };
+
+      let truncated = false;
+      for (let ri = 0; ri < allRows.length; ri++) {
+        if (cy + rowH > SAFE_BOTTOM) {
+          if (canvases.length >= maxPages) { truncated = true; break; }
+          drawPageChrome(false);
+          drawSectionTitle(true);
+          drawTableHeader();
+        }
+        drawRow(allRows[ri], ri, false);
+      }
+      if (!truncated) {
+        for (let fi = 0; fi < footRows.length; fi++) {
+          if (cy + rowH > SAFE_BOTTOM) {
+            if (canvases.length >= maxPages) break;
+            drawPageChrome(false);
+            drawSectionTitle(true);
+            drawTableHeader();
+          }
+          drawRow(footRows[fi], fi, true);
+        }
+      } else {
+        pdfText(ctx, 'تم عرض جزء من الصفوف (للكامل استخدم تصدير Excel / CSV)', W / 2, Math.min(cy + 14, SAFE_BOTTOM), {
+          align: 'center', font: 'bold 13px "Segoe UI", Tahoma, Arial, sans-serif', color: '#d97706'
+        });
+      }
+      cy += 22;
+    }
+
+    // Stamp final page numbers on every canvas footer
+    const totalPages = canvases.length;
+    canvases.forEach((cv, pIdx) => {
+      const fctx = cv.getContext('2d');
+      pdfText(fctx, doc.footerNote || DB.meta.note || '', W - PAD, FOOTER_Y, {
+        font: `${landscape?12:14}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#64748b', maxWidth: contentW - 240
+      });
+      pdfText(fctx, `صفحة ${pIdx + 1}/${totalPages}  •  ${todayStr()}`, PAD, FOOTER_Y, {
+        align: 'left', font: `bold ${landscape?12:14}px "Segoe UI", Tahoma, Arial, sans-serif`, color: '#64748b'
+      });
+    });
+
+    return { canvases, landscape };
+  }
+
   // Render 1 or more crisp A4 canvases (Portrait OR Landscape) for any document model!
   function renderDocCanvases(doc) {
+    if (doc && doc.isMultiSection) return renderMultiSectionCanvases(doc);
     const landscape = !!doc.landscape;
     const W = landscape ? 1754 : 1240;
     const H = landscape ? 1240 : 1754;
@@ -7455,8 +7960,16 @@
   }
 
   let _ACTIVE_WA_DOC = null;
+  function resolveActiveDoc(kind, ref = '') {
+    const baseDoc = buildDocModel(kind, ref);
+    const isFormalSingle = (kind === 'tax' || kind === 'sale' || kind === 'return' || kind === 'delivery');
+    const isLiveStatement = (kind === 'statement' && STATE.view === 'search' && STATE.searchCustomer === ref);
+    return (!isFormalSingle && (kind === 'page' || isLiveStatement))
+      ? captureActiveScreenModel(baseDoc, kind, ref)
+      : baseDoc;
+  }
   function openWaPdfModal(kind, ref = '') {
-    const doc = buildDocModel(kind, ref);
+    const doc = resolveActiveDoc(kind, ref);
     if (!doc) { toast('لا توجد بيانات للتصدير'); return; }
     _ACTIVE_WA_DOC = doc;
     const canShareFiles = (typeof navigator !== 'undefined' && navigator.canShare && (() => {
@@ -7468,11 +7981,11 @@
       : 'على الكمبيوتر: هينزّل ملف <strong>PDF</strong> جاهز للطباعة ويفتحلك واتساب مباشرة تسحبه وترسله في ثانية!';
     const orientTxt = doc.landscape ? 'A4 عرضي (Landscape)' : 'A4 طولي (Portrait)';
     const showTaxToggle = (kind === 'tax' || kind === 'sale');
-    openModal('إرسال PDF عبر واتساب', `
+    openModal('إرسال / حفظ / طباعة الشاشة كاملة', `
       <div class="grid" style="gap:12px;">
         <div style="padding:12px;border-radius:10px;background:rgba(22,163,74,0.1);font-size:13px;">
           <div class="fw-700" style="margin-bottom:4px;">📄 ${esc(doc.title)}${doc.customer ? ' — ' + esc(doc.customer) : ''}</div>
-          <div class="fs-12 muted">${orientTxt} • ${previewHint}</div>
+          <div class="fs-12 muted">${orientTxt}${doc.isMultiSection ? ` • <strong>تم التقاط الشاشة كاملة: ${doc.kpis.length} كارت ملخص + ${doc.sections.length} ${doc.sections.length===1?'جدول':'جداول'}</strong>` : ''} • ${previewHint}</div>
         </div>
         ${showTaxToggle ? `
         <label class="row-flex" style="gap:8px;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--background);font-size:13px;cursor:pointer;">
@@ -7486,7 +7999,7 @@
         <div class="grid grid-2" style="gap:8px;">
           <button class="btn btn-wa" style="padding:12px;" onclick="shareActiveDocPDF()">📤 إرسال PDF على واتساب</button>
           <button class="btn btn-primary" style="padding:12px;" onclick="downloadActiveDocPDF()">⬇️ تحميل ملف PDF</button>
-          <button class="btn" onclick="downloadActiveDocPNG()">🖼️ تحميل صورة الصفحة 1</button>
+          <button class="btn" onclick="downloadActiveDocPNG()">🖼️ حفظ الشاشة كاملة (صورة)</button>
           <button class="btn" onclick="sendActiveDocAsText()">💬 إرسال كنص سريع</button>
         </div>
         ${can('office_print') ? `
@@ -7560,12 +8073,33 @@
 
   function downloadActiveDocPNG() {
     if (!_ACTIVE_WA_DOC) return;
-    const canvas = renderDocCanvases(_ACTIVE_WA_DOC).canvases[0];
+    const { canvases } = renderDocCanvases(_ACTIVE_WA_DOC);
+    let outCanvas = canvases[0];
+    if (canvases.length > 1) {
+      const gap = 18;
+      const rawW = canvases[0].width;
+      const rawH = canvases.reduce((a, c) => a + c.height, 0) + gap * (canvases.length - 1);
+      // Keep canvas safely within mobile/desktop browser max height (~14,000 px)
+      const scale = rawH > 14000 ? (14000 / rawH) : 1;
+      const stitched = document.createElement('canvas');
+      stitched.width = Math.round(rawW * scale);
+      stitched.height = Math.round(rawH * scale);
+      const sctx = stitched.getContext('2d');
+      sctx.fillStyle = '#e2e8f0';
+      sctx.fillRect(0, 0, stitched.width, stitched.height);
+      let y = 0;
+      for (const cv of canvases) {
+        const dh = Math.round(cv.height * scale);
+        sctx.drawImage(cv, 0, y, stitched.width, dh);
+        y += dh + Math.round(gap * scale);
+      }
+      outCanvas = stitched;
+    }
     const a = document.createElement('a');
-    a.href = canvas.toDataURL('image/png');
+    a.href = outCanvas.toDataURL('image/png');
     a.download = _ACTIVE_WA_DOC.fileName.replace(/\.pdf$/i, '.png');
     a.click();
-    toast('تم تحميل صورة الصفحة ✓');
+    toast(canvases.length > 1 ? `تم حفظ صورة الشاشة كاملة (${canvases.length} صفحات) ✓` : 'تم حفظ صورة الشاشة كاملة ✓');
   }
 
   function sendActiveDocAsText() {
@@ -8743,7 +9277,7 @@
   }
 
   async function quickPrintDocAtOffice(kind, ref = '') {
-    const doc = buildDocModel(kind, ref);
+    const doc = resolveActiveDoc(kind, ref);
     if (!doc) { toast('لا توجد بيانات للطباعة'); return; }
     _ACTIVE_WA_DOC = doc;
     await printActiveDocAtOffice(1);
