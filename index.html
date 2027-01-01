@@ -849,7 +849,7 @@
   <div id="toast" class="toast"></div>
 
   <!-- Embedded Original Excel Data -->
-  <script id="seedData" type="application/json">{"p": [], "c": [], "s": [], "k": [], "e": [], "h": [], "ch": [], "ph": [], "sm": {"manufactured": [], "repDeliveries": [], "samples": []}, "tp": [], "r": [], "g": [], "ct": [], "w": ["الرئيسي"], "rc": [], "meta": {"company": "Bonita Pharm", "companyAr": "بونيتا فارم", "cr": "52480", "taxId": "01-01-189-14211-5-125", "phone": "01065704374", "address": "المعادي . القاهرة . بجوار نادي الاتصالات", "note": "لا يعتد بهذه الفاتورة إلا إذا كانت مختومة بختم الشركة", "profitFactor": 0.72}}</script>
+  <script id="seedData" type="application/json">{"p": [], "c": [], "s": [], "k": [], "e": [], "h": [], "ch": [], "ph": [], "sm": {"manufactured": [], "repDeliveries": [], "samples": [], "repTransfers": []}, "tp": [], "r": [], "g": [], "ct": [], "w": ["الرئيسي"], "rc": [], "meta": {"company": "Bonita Pharm", "companyAr": "بونيتا فارم", "cr": "52480", "taxId": "01-01-189-14211-5-125", "phone": "01065704374", "address": "المعادي . القاهرة . بجوار نادي الاتصالات", "note": "لا يعتد بهذه الفاتورة إلا إذا كانت مختومة بختم الشركة", "profitFactor": 0.72}}</script>
 
   <script>
   'use strict';
@@ -1021,7 +1021,8 @@
     const rn = currentRepName();
     if (!rn) return false;
     const gov = currentRepGov();
-    return s.warehouse === rn || s.rep === rn || (gov && s.governorate === gov);
+    const rWh = currentRepWarehouse();
+    return resolveWarehouseKey(s.warehouse) === rWh || s.rep === rn || (gov && s.governorate === gov);
   }
   function isColInRepScope(c) {
     if (!ownRepOnly()) return true;
@@ -1035,7 +1036,8 @@
     const rn = currentRepName();
     if (!rn) return false;
     const gov = currentRepGov();
-    return r.rep === rn || (r.condition === 'good' && r.warehouse === rn) || (gov && r.governorate === gov);
+    const rWh = currentRepWarehouse();
+    return r.rep === rn || (r.condition === 'good' && resolveWarehouseKey(r.warehouse) === rWh) || (gov && r.governorate === gov);
   }
   function isCustomerInRepScope(name) {
     if (!ownRepOnly()) return true;
@@ -1386,6 +1388,166 @@
     }
     return { matrix, months, totals };
   }
+  // =========================================================================
+  // v20: LINKED REP SUB-WAREHOUSES, TRANSFERS & UNIFIED CUSTODY HELPERS
+  // =========================================================================
+  function ensureStockMovementsShape() {
+    if (!DB) return;
+    if (!DB.stockMovements || typeof DB.stockMovements !== 'object') {
+      DB.stockMovements = { manufactured: [], repDeliveries: [], samples: [], repTransfers: [] };
+    }
+    if (!Array.isArray(DB.stockMovements.manufactured)) DB.stockMovements.manufactured = [];
+    if (!Array.isArray(DB.stockMovements.repDeliveries)) DB.stockMovements.repDeliveries = [];
+    if (!Array.isArray(DB.stockMovements.samples)) DB.stockMovements.samples = [];
+    if (!Array.isArray(DB.stockMovements.repTransfers)) DB.stockMovements.repTransfers = [];
+  }
+  function defaultRepWarehouseName(repName) {
+    const clean = String(repName || '').trim().replace(/^مخزن\s+/, '').trim();
+    return clean ? ('مخزن ' + clean) : 'الرئيسي';
+  }
+  function getRepWarehouse(repOrName) {
+    if (!repOrName) return 'الرئيسي';
+    if (typeof repOrName === 'object') {
+      const custom = String(repOrName.warehouseName || '').trim();
+      if (custom) return custom;
+      return defaultRepWarehouseName(repOrName.name);
+    }
+    const raw = String(repOrName).trim();
+    if (!raw || raw === 'الرئيسي' || raw === 'المخزن الرئيسي') return 'الرئيسي';
+    const r = (DB && Array.isArray(DB.reps)) ? DB.reps.find(x => x.name === raw) : null;
+    if (r) {
+      const custom = String(r.warehouseName || '').trim();
+      return custom || defaultRepWarehouseName(r.name);
+    }
+    return resolveWarehouseKey(raw);
+  }
+  function getRepByWarehouse(whRaw) {
+    const t = String(whRaw || '').trim();
+    if (!t || t === 'الرئيسي' || t === 'المخزن الرئيسي') return null;
+    if (!DB || !Array.isArray(DB.reps)) return null;
+    return DB.reps.find(r => {
+      const rn = String(r.name || '').trim();
+      const wn = String(r.warehouseName || '').trim();
+      const defN = defaultRepWarehouseName(rn);
+      return (wn && wn === t) || (rn && rn === t) || (rn && defN === t);
+    }) || null;
+  }
+  function getRepNameByWarehouse(whRaw) {
+    const r = getRepByWarehouse(whRaw);
+    return r ? r.name : '';
+  }
+  function resolveWarehouseKey(rawName) {
+    const t = String(rawName || '').trim();
+    if (!t || t === 'الرئيسي' || t === 'المخزن الرئيسي') return 'الرئيسي';
+    const r = getRepByWarehouse(t);
+    if (r) {
+      const wn = String(r.warehouseName || '').trim();
+      return wn || defaultRepWarehouseName(r.name);
+    }
+    return t;
+  }
+  function currentRepWarehouse() {
+    const rn = currentRepName();
+    return rn ? resolveWarehouseKey(rn) : 'الرئيسي';
+  }
+  function getWarehouseLabel(whKey) {
+    const k = resolveWarehouseKey(whKey);
+    if (k === 'الرئيسي') return 'المخزن الرئيسي';
+    return k;
+  }
+  function warehouseSelectOptionsHtml(selectedVal = 'الرئيسي', opts = {}) {
+    const selKey = resolveWarehouseKey(selectedVal);
+    const includeAllOption = !!opts.includeAll;
+    const excludeKey = opts.exclude ? resolveWarehouseKey(opts.exclude) : '';
+    const repWhSet = new Set();
+    const repOpts = [];
+    for (const r of (DB.reps || [])) {
+      if (!r.name) continue;
+      const wk = getRepWarehouse(r);
+      repWhSet.add(wk);
+      if (excludeKey && wk === excludeKey) continue;
+      repOpts.push(`<option value="${esc(wk)}" ${selKey===wk?'selected':''}>${esc(wk)} — (${esc(r.name)})</option>`);
+    }
+    const extraWhs = getStockWarehouses().filter(w => w !== 'الرئيسي' && !repWhSet.has(w) && (!excludeKey || w !== excludeKey));
+    let out = '';
+    if (includeAllOption) out += `<option value="" ${!selectedVal?'selected':''}>${esc(opts.allLabel || 'كل المخازن')}</option>`;
+    if (!excludeKey || excludeKey !== 'الرئيسي') {
+      out += `<optgroup label="مقر الشركة"><option value="الرئيسي" ${selKey==='الرئيسي'?'selected':''}>المخزن الرئيسي (مقر الشركة)</option></optgroup>`;
+    }
+    if (repOpts.length) {
+      out += `<optgroup label="مخازن المناديب (${repOpts.length})">${repOpts.join('')}</optgroup>`;
+    }
+    if (extraWhs.length) {
+      out += `<optgroup label="مخازن فرعية أخرى (${extraWhs.length})">${extraWhs.map(w => `<option value="${esc(w)}" ${selKey===w?'selected':''}>${esc(w)}</option>`).join('')}</optgroup>`;
+    }
+    if (selKey && selKey !== 'الرئيسي' && !repWhSet.has(selKey) && !extraWhs.includes(selKey) && selKey !== excludeKey) {
+      out += `<option value="${esc(selKey)}" selected>${esc(selKey)}</option>`;
+    }
+    return out;
+  }
+  function getWarehouseTotalUnits(whKey, stockObj = null) {
+    const { byWh } = stockObj || computeStock();
+    const k = resolveWarehouseKey(whKey);
+    const map = byWh[k] || {};
+    return DB.products.reduce((a, p) => a + (Number(map[p.key]) || 0), 0);
+  }
+  function getRepCustodyDetail(repName) {
+    ensureStockMovementsShape();
+    const rep = (DB.reps || []).find(r => r.name === repName) || { name: repName, governorate: '', phone: '' };
+    const whKey = resolveWarehouseKey(repName);
+    const ob = ensureOpeningBalances();
+    const rows = DB.products.map(p => {
+      const k = p.key;
+      let opening = 0, delivered = 0, transferredIn = 0, returnedGood = 0, mfgIn = 0, sold = 0, samples = 0, transferredOut = 0;
+      for (const rk in (ob.repStock || {})) {
+        if (resolveWarehouseKey(rk) === whKey) opening += Number((ob.repStock[rk] || {})[k]) || 0;
+      }
+      for (const m of (DB.stockMovements.manufactured || [])) {
+        if (m.rep && resolveWarehouseKey(m.rep) === whKey) mfgIn += Number((m.items || {})[k]) || 0;
+      }
+      for (const m of (DB.stockMovements.repDeliveries || [])) {
+        if (resolveWarehouseKey(m.rep || 'عبدالله') === whKey) delivered += Number((m.items || {})[k]) || 0;
+      }
+      for (const t of (DB.stockMovements.repTransfers || [])) {
+        const q = Number((t.items || {})[k]) || 0;
+        if (!q) continue;
+        const fk = resolveWarehouseKey(t.fromWh || 'الرئيسي');
+        const tk = resolveWarehouseKey(t.toWh || 'الرئيسي');
+        if (fk === tk) continue;
+        if (tk === whKey) transferredIn += q;
+        if (fk === whKey) transferredOut += q;
+      }
+      for (const ret of ensureReturns()) {
+        if (ret.condition === 'good' && resolveWarehouseKey(ret.warehouse) === whKey) {
+          returnedGood += Number((ret.items || {})[k]) || 0;
+        }
+      }
+      for (const s of (DB.sales || [])) {
+        if (resolveWarehouseKey(s.warehouse) === whKey) {
+          sold += (Number((s.items || {})[k]) || 0) + (Number((s.bonuses || {})[k]) || 0);
+        }
+      }
+      for (const m of (DB.stockMovements.samples || [])) {
+        if (m.rep && resolveWarehouseKey(m.rep) === whKey) samples += Number((m.items || {})[k]) || 0;
+      }
+      const balance = opening + mfgIn + delivered + transferredIn + returnedGood - sold - samples - transferredOut;
+      return { product: p, opening, mfgIn, delivered, transferredIn, returnedGood, sold, samples, transferredOut, balance };
+    });
+    const totals = rows.reduce((a, r) => ({
+      opening: a.opening + r.opening,
+      mfgIn: a.mfgIn + r.mfgIn,
+      delivered: a.delivered + r.delivered,
+      transferredIn: a.transferredIn + r.transferredIn,
+      returnedGood: a.returnedGood + r.returnedGood,
+      sold: a.sold + r.sold,
+      samples: a.samples + r.samples,
+      transferredOut: a.transferredOut + r.transferredOut,
+      balance: a.balance + r.balance
+    }), { opening:0, mfgIn:0, delivered:0, transferredIn:0, returnedGood:0, sold:0, samples:0, transferredOut:0, balance:0 });
+    const cash = getRepCustody(repName);
+    return { rep, repName, whKey, rows, totals, cash };
+  }
+
   function ensureMasterData() {
     if (!DB) return;
     if (!Array.isArray(DB.products)) DB.products = [];
@@ -1396,13 +1558,22 @@
     if (!Array.isArray(DB.taxProducts)) DB.taxProducts = [];
     if (!Array.isArray(DB.recipes)) DB.recipes = [];
     if (!DB.cityMap || typeof DB.cityMap !== 'object') DB.cityMap = {};
-    // Ensure main warehouse is always present
-    if (!DB.warehouses.includes('الرئيسي')) DB.warehouses.unshift('الرئيسي');
-    // Ensure every rep has a warehouse option so deliveries/sales/stock work identically for ALL reps
+    ensureStockMovementsShape();
+    // Normalize & deduplicate company warehouses while keeping main warehouse first (zero broken history!)
+    const normWhSet = new Set(['الرئيسي']);
+    for (const w of DB.warehouses) {
+      if (!w) continue;
+      normWhSet.add(resolveWarehouseKey(w));
+    }
+    // Ensure every rep has a clearly named linked sub-warehouse (e.g. مخزن عبدالله)
     for (const r of DB.reps) {
-      if (r.name && !DB.warehouses.includes(r.name)) DB.warehouses.push(r.name);
+      if (r.name) {
+        const wk = getRepWarehouse(r);
+        normWhSet.add(wk);
+      }
       if (r.governorate && !DB.governorates.includes(r.governorate)) DB.governorates.push(r.governorate);
     }
+    DB.warehouses = Array.from(normWhSet);
     // Auto-populate cityMap (city -> governorate) from existing records without overwriting manual edits
     const addCityGov = (city, gov) => {
       const c = String(city || '').trim();
@@ -1439,15 +1610,23 @@
     return DB.returns;
   }
   function getStockWarehouses() {
+    ensureStockMovementsShape();
     const set = new Set(['الرئيسي']);
-    for (const w of (DB.warehouses || [])) if (w) set.add(w);
-    for (const r of (DB.reps || [])) if (r.name) set.add(r.name);
-    for (const m of (DB.stockMovements.repDeliveries || [])) set.add(m.rep || 'عبدالله');
-    for (const ret of ensureReturns()) if (ret.condition === 'good' && ret.warehouse) set.add(ret.warehouse);
+    for (const w of (DB.warehouses || [])) if (w) set.add(resolveWarehouseKey(w));
+    for (const r of (DB.reps || [])) if (r.name) set.add(getRepWarehouse(r));
+    for (const m of (DB.stockMovements.repDeliveries || [])) set.add(resolveWarehouseKey(m.rep || 'عبدالله'));
+    for (const t of (DB.stockMovements.repTransfers || [])) {
+      if (t.fromWh) set.add(resolveWarehouseKey(t.fromWh));
+      if (t.toWh) set.add(resolveWarehouseKey(t.toWh));
+    }
+    for (const ret of ensureReturns()) if (ret.condition === 'good' && ret.warehouse) set.add(resolveWarehouseKey(ret.warehouse));
+    const ob = ensureOpeningBalances();
+    if (ob.repStock) for (const rk in ob.repStock) if (rk) set.add(resolveWarehouseKey(rk));
     return Array.from(set);
   }
   // Dynamic inventory stock across ALL warehouses & ALL reps (keeps exact +0 diff with Excel!)
   function computeStock() {
+    ensureStockMovementsShape();
     const emptyProdMap = () => {
       const o = {};
       for (const p of DB.products) o[p.key] = 0;
@@ -1465,47 +1644,67 @@
     }
     if (ob.repStock) {
       for (const repName in ob.repStock) {
-        if (!byWh[repName]) byWh[repName] = emptyProdMap();
+        const wKey = resolveWarehouseKey(repName);
+        if (!byWh[wKey]) byWh[wKey] = emptyProdMap();
         for (const k in ob.repStock[repName]) {
-          if (k in byWh[repName]) byWh[repName][k] += Number(ob.repStock[repName][k]) || 0;
+          if (k in byWh[wKey]) byWh[wKey][k] += Number(ob.repStock[repName][k]) || 0;
         }
       }
     }
 
     for (const r of (DB.stockMovements.manufactured || [])) {
-      const dest = (r.rep && byWh[r.rep]) ? byWh[r.rep] : main;
+      const destKey = r.rep ? resolveWarehouseKey(r.rep) : 'الرئيسي';
+      const dest = byWh[destKey] || main;
       for (const k in r.items) if (k in dest) dest[k] += Number(r.items[k]) || 0;
     }
     for (const r of (DB.stockMovements.repDeliveries || [])) {
-      const targetName = r.rep || 'عبدالله';
+      const targetName = resolveWarehouseKey(r.rep || 'عبدالله');
       if (!byWh[targetName]) byWh[targetName] = emptyProdMap();
       for (const k in r.items) {
         const v = Number(r.items[k]) || 0;
         if (k in main) { main[k] -= v; byWh[targetName][k] += v; }
       }
     }
+    // v20: Warehouse <-> Warehouse transfers & Rep -> HQ returns
+    for (const t of (DB.stockMovements.repTransfers || [])) {
+      const fromKey = resolveWarehouseKey(t.fromWh || 'الرئيسي');
+      const toKey = resolveWarehouseKey(t.toWh || 'الرئيسي');
+      if (fromKey === toKey) continue;
+      if (!byWh[fromKey]) byWh[fromKey] = emptyProdMap();
+      if (!byWh[toKey]) byWh[toKey] = emptyProdMap();
+      for (const k in (t.items || {})) {
+        const v = Number(t.items[k]) || 0;
+        if (v > 0 && k in byWh[fromKey]) {
+          byWh[fromKey][k] -= v;
+          byWh[toKey][k] += v;
+        }
+      }
+    }
     for (const r of (DB.stockMovements.samples || [])) {
-      const srcName = (r.rep && byWh[r.rep]) ? r.rep : 'الرئيسي';
+      const srcName = r.rep ? resolveWarehouseKey(r.rep) : 'الرئيسي';
+      const src = byWh[srcName] || main;
       for (const k in r.items) {
         const v = Number(r.items[k]) || 0;
-        if (k in byWh[srcName]) byWh[srcName][k] -= v;
+        if (k in src) src[k] -= v;
       }
     }
     for (const s of DB.sales) {
-      if (!s.warehouse || !byWh[s.warehouse]) continue;
-      const target = byWh[s.warehouse];
+      if (!s.warehouse) continue;
+      const wKey = resolveWarehouseKey(s.warehouse);
+      if (!byWh[wKey]) continue;
+      const target = byWh[wKey];
       for (const p of DB.products) {
-        const out = (Number(s.items[p.key]) || 0) + (Number(s.bonuses[p.key]) || 0);
+        const out = (Number((s.items||{})[p.key]) || 0) + (Number((s.bonuses||{})[p.key]) || 0);
         target[p.key] -= out;
       }
     }
-    // Good returns automatically restore stock to the chosen warehouse (الرئيسي / أيمن / عبدالله / أي مخزن مسمى)
+    // Good returns automatically restore stock to the chosen warehouse (الرئيسي / مخزن أيمن / مخزن عبدالله / أي مخزن مسمى)
     // Expired/damaged returns NEVER restore stock to any warehouse!
     const returnedByWh = {};
     for (const w of Object.keys(byWh)) returnedByWh[w] = emptyProdMap();
     for (const ret of ensureReturns()) {
       if (ret.condition !== 'good') continue;
-      const whName = (ret.warehouse && ret.warehouse.trim()) ? ret.warehouse.trim() : 'الرئيسي';
+      const whName = resolveWarehouseKey(ret.warehouse);
       if (!byWh[whName]) byWh[whName] = emptyProdMap();
       if (!returnedByWh[whName]) returnedByWh[whName] = emptyProdMap();
       for (const k in (ret.items || {})) {
@@ -1516,7 +1715,7 @@
         }
       }
     }
-    const abd = byWh['عبدالله'] || emptyProdMap();
+    const abd = byWh[resolveWarehouseKey('عبدالله')] || emptyProdMap();
     return { main, abd, byWh, returnedByWh };
   }
   // Module4.bas live inventory profit
@@ -1711,7 +1910,7 @@
     const basis = meta.commissionBasis === 'sales' ? 'sales' : 'collections';
     const effectiveTarget = mSel ? monthlyTarget : (monthlyTarget * 12);
     const prefix = String(yr) + '-' + (mSel ? mSel + '-' : '');
-    const repSales = DB.sales.filter(s => s.date && s.date.startsWith(prefix) && ((s.rep || (DB.reps.some(x=>x.name===s.warehouse)?s.warehouse:'')) === repName))
+    const repSales = DB.sales.filter(s => s.date && s.date.startsWith(prefix) && ((s.rep || getRepNameByWarehouse(s.warehouse)) === repName))
       .reduce((a, s) => a + (Number(s.total) || 0), 0);
     const repCols = DB.collections.filter(c => c.date && c.date.startsWith(prefix) && c.rep === repName)
       .reduce((a, c) => a + (Number(c.amount) || 0), 0);
@@ -1773,7 +1972,7 @@
     fill('dlCities', DB.cities);
     fill('dlGovs', DB.governorates);
     fill('dlReps', DB.reps.map(r => r.name));
-    fill('dlWarehouses', DB.warehouses);
+    fill('dlWarehouses', getStockWarehouses());
     const gy = document.getElementById('globalYear');
     if (gy) {
       const yrs = getAllYears();
@@ -2190,7 +2389,7 @@
           <div class="card-header">
             <h2 class="card-title">جرد المخزن الرئيسي وكل مخازن المناديب (كميات فقط)</h2>
             <div class="row-flex">
-              ${can('inventory_edit') ? `<button class="btn btn-primary btn-sm" onclick="openStockMoveModal('repDeliveries')">+ تسليم لمندوب</button><button class="btn btn-sm" onclick="openStockMoveModal('samples')">+ بونص / عينات</button>` : ''}
+              ${can('inventory_edit') ? `<button class="btn btn-primary btn-sm" onclick="openStockMoveModal('repDeliveries')">+ تسليم لمندوب</button><button class="btn btn-sm" onclick="openWarehouseTransferModal()">⇄ تحويل / استرجاع</button><button class="btn btn-sm" onclick="openStockMoveModal('samples')">+ بونص / عينات</button>` : ''}
               ${can('returns_access') ? `<button class="btn btn-sm" onclick="openReturnModal()">↩️ مرتجع / هالك</button>` : ''}
             </div>
           </div>
@@ -2407,7 +2606,7 @@
                 ${latestSales.map(s => `<tr style="cursor:pointer;" onclick="openCustomerStatement('${esc(s.customer).replace(/'/g,"\\'")}')">
                   <td class="ltr">${esc(s.date)}</td>
                   <td class="fw-700">${esc(s.customer)}</td>
-                  <td><span class="badge badge-neutral">${esc(s.warehouse || '—')}</span></td>
+                  <td><span class="badge badge-neutral">${esc(s.warehouse ? resolveWarehouseKey(s.warehouse) : '—')}</span></td>
                   <td class="num-cell">${fmtPct(s.discount)}</td>
                   <td class="num-cell fw-700">${fmt(s.total)}</td>
                 </tr>`).join('')}
@@ -2429,7 +2628,7 @@
     return filterByRepScope(DB.sales, 'sale').filter(s => {
       if (f.year !== 'all' && (!s.date || !s.date.startsWith(yr + '-'))) return false;
       if (f.month && s.date.slice(5,7) !== f.month) return false;
-      if (f.warehouse && s.warehouse !== f.warehouse) return false;
+      if (f.warehouse && resolveWarehouseKey(s.warehouse) !== resolveWarehouseKey(f.warehouse)) return false;
       if (f.gov && s.governorate !== f.gov) return false;
       if (q && !(s.customer.toLowerCase().includes(q) || (s.city||'').toLowerCase().includes(q) || (s.invoiceNo||'').toLowerCase().includes(q))) return false;
       return true;
@@ -2467,9 +2666,8 @@
             <option value="">كل الشهور</option>
             ${MONTHS_AR.map((m,i) => `<option value="${String(i+1).padStart(2,'0')}" ${f.month===String(i+1).padStart(2,'0')?'selected':''}>${m}</option>`).join('')}
           </select>
-          <select style="width:auto;min-width:110px;" onchange="STATE.salesFilter.warehouse=this.value;STATE.salesFilter.page=1;renderView()">
-            <option value="">كل المخازن</option>
-            ${DB.warehouses.map(w => `<option value="${esc(w)}" ${f.warehouse===w?'selected':''}>${esc(w)}</option>`).join('')}
+          <select style="width:auto;min-width:140px;" onchange="STATE.salesFilter.warehouse=this.value;STATE.salesFilter.page=1;renderView()">
+            ${warehouseSelectOptionsHtml(f.warehouse || '', { includeAll: true, allLabel: 'كل المخازن' })}
           </select>
         </div>
 
@@ -2508,7 +2706,7 @@
                 <td class="ltr" style="white-space:nowrap;">${esc(s.date)}</td>
                 <td class="fw-700">${esc(s.customer)}</td>
                 <td class="muted">${esc(s.city || s.governorate)}</td>
-                <td><span class="badge badge-neutral">${esc(s.warehouse || '—')}</span></td>
+                <td><span class="badge badge-neutral">${esc(s.warehouse ? resolveWarehouseKey(s.warehouse) : '—')}</span></td>
                 <td class="fs-12" style="max-width:260px;">${esc(summary || '—')}</td>
                 <td class="num-cell">${fmtPct(s.discount)}${s.cashDiscount ? ` <span class="muted">+${fmtPct(s.cashDiscount)}</span>` : ''}</td>
                 <td class="num-cell fw-800">${fmt(s.total)}</td>
@@ -2550,7 +2748,7 @@
           </div>
         </div>
         <div class="grid grid-4">
-          <div class="field"><label>المخزن / المندوب${ownRepOnly()?' 🔒':''}</label><input id="sf_warehouse" list="dlWarehouses" value="${esc(ownRepOnly() ? (currentRepName()||'') : (s ? (s.warehouse||'الرئيسي') : (currentRepName()||'الرئيسي')))}" ${ownRepOnly()?'readonly style="opacity:0.85;"':''} /></div>
+          <div class="field"><label>المخزن المخصوم منه${ownRepOnly()?' 🔒':''}</label><select id="sf_warehouse" ${ownRepOnly()?'disabled style="opacity:0.85;font-weight:700;"':'style="font-weight:700;"'}>${warehouseSelectOptionsHtml(ownRepOnly() ? currentRepWarehouse() : (s ? (s.warehouse||'الرئيسي') : (currentRepName() ? currentRepWarehouse() : 'الرئيسي')))}</select></div>
           <div class="field"><label>المدينة / المركز</label><input id="sf_city" list="dlCities" value="${esc(s ? s.city : '')}" onchange="autoFillGovFromCity('sf_city','sf_gov')" /></div>
           <div class="field"><label>المحافظة</label><input id="sf_gov" list="dlGovs" value="${esc(s ? s.governorate : '')}" /></div>
           <div class="field"><label>رقم الفاتورة</label><input id="sf_invNo" value="${esc(s ? s.invoiceNo : '')}" /></div>
@@ -2635,8 +2833,8 @@
       customer,
       city: document.getElementById('sf_city').value.trim(),
       governorate: document.getElementById('sf_gov').value.trim(),
-      warehouse: ownRepOnly() ? (currentRepName() || 'الرئيسي') : (document.getElementById('sf_warehouse').value.trim() || 'الرئيسي'),
-      rep: ownRepOnly() ? (currentRepName() || '') : (()=>{ const w=document.getElementById('sf_warehouse').value.trim(); return DB.reps.some(r=>r.name===w)?w:(currentRepName()||''); })(),
+      warehouse: ownRepOnly() ? currentRepWarehouse() : resolveWarehouseKey(document.getElementById('sf_warehouse').value || 'الرئيسي'),
+      rep: ownRepOnly() ? (currentRepName() || '') : (()=>{ const w = resolveWarehouseKey(document.getElementById('sf_warehouse').value || 'الرئيسي'); return getRepNameByWarehouse(w) || currentRepName() || ''; })(),
       discount: (()=>{ const cm=DB.customers.find(x=>x.name===customer); return (!can('edit_discount') && cm) ? (Number(cm.discount)||0) : (parseFloat(document.getElementById('sf_disc').value)||0)/100; })(),
       cashDiscount: (()=>{ const cm=DB.customers.find(x=>x.name===customer); return (!can('edit_discount') && cm) ? (Number(cm.cashDiscount)||0) : (parseFloat(document.getElementById('sf_cdisc').value)||0)/100; })(),
       total: (()=>{ const cm=DB.customers.find(x=>x.name===customer); const d=(!can('edit_discount') && cm)?(Number(cm.discount)||0):(parseFloat(document.getElementById('sf_disc').value)||0)/100; const cd=(!can('edit_discount') && cm)?(Number(cm.cashDiscount)||0):(parseFloat(document.getElementById('sf_cdisc').value)||0)/100; return !can('edit_discount') ? calcInvoiceTotal(items, date, d, cd) : Math.round((parseFloat(document.getElementById('sf_total').value)||0)*100)/100; })(),
@@ -3201,16 +3399,97 @@
           </div>
         </div>
       `;
+    } else if (STATE.invTab === 'company_wh') {
+      const allWhs = getStockWarehouses();
+      content = `
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">مخازن الشركة ومخازن المناديب (${allWhs.length} مخزن)</h3>
+              <div class="card-sub">كل مندوب يُربط بمخزن فرعي باسمه (مثل: <strong>مخزن عبدالله</strong>). يمكنك التسليم من الرئيسي، الإرجاع للرئيسي، أو فتح كشف عهدة شامل (بضاعة + فلوس).</div>
+            </div>
+            <div class="row-flex no-print" style="gap:8px;">
+              ${can('inventory_edit') ? `<button class="btn btn-primary btn-sm" onclick="openStockMoveModal('repDeliveries')">+ تسليم لمندوب</button><button class="btn btn-sm" onclick="openWarehouseTransferModal()">⇄ تحويل / استرجاع</button>` : ''}
+              ${isAdminUser() ? `<button class="btn btn-sm" onclick="STATE.adminTab='reps';navigate('admin');openRepModal()">+ مندوب ومخزن</button>` : ''}
+            </div>
+          </div>
+          <div class="grid grid-auto" style="gap:12px;">
+            ${allWhs.map(w => {
+              const isMain = w === 'الرئيسي';
+              const repObj = isMain ? null : getRepByWarehouse(w);
+              const totalUnits = getWarehouseTotalUnits(w, { byWh });
+              const retUnits = DB.products.reduce((a,p) => a + (Number((returnedByWh[w]||{})[p.key])||0), 0);
+              const cashInfo = repObj ? getRepCustody(repObj.name) : null;
+              const safeW = esc(w).replace(/'/g, "\\'");
+              const safeR = repObj ? esc(repObj.name).replace(/'/g, "\\'") : '';
+              return `<div class="kpi-card" style="display:flex;flex-direction:column;gap:8px;border-top:3px solid ${isMain?'var(--primary)':(repObj?'#0284c7':'#64748b')};">
+                <div class="row-flex between" style="align-items:flex-start;gap:6px;">
+                  <div>
+                    <div class="fw-800" style="font-size:15px;">${isMain ? '🏢 المخزن الرئيسي' : '🚚 ' + esc(w)}</div>
+                    <div class="fs-12 muted">${isMain ? 'مقر الشركة الأساسي' : (repObj ? `المسؤول: <strong>${esc(repObj.name)}</strong>${repObj.governorate?' • '+esc(repObj.governorate):''}` : 'مخزن فرعي مستقل')}</div>
+                  </div>
+                  <span class="badge ${isMain?'badge-ok':(repObj?'badge-primary':'badge-neutral')}">${isMain?'رئيسي':(repObj?'عهدة مندوب':'فرعي')}</span>
+                </div>
+                <div class="kpi-value tabular" style="font-size:24px;">${fmtInt(totalUnits)} <span class="fs-12 muted" style="font-weight:500;">عبوة حالياً</span></div>
+                <div class="fs-12 muted" style="display:flex;flex-wrap:wrap;gap:8px;">
+                  ${retUnits > 0 ? `<span>مرتجع سليم: <strong class="tabular">${fmtInt(retUnits)}</strong></span>` : ''}
+                  ${cashInfo ? `<span>العهدة النقدية: <strong class="tabular ${cashInfo.custody>0?'text-warn':'text-ok'}">${fmt(cashInfo.custody,0)} ج.م</strong></span>` : ''}
+                </div>
+                <div class="row-flex no-print" style="gap:6px;flex-wrap:wrap;margin-top:auto;">
+                  ${isMain
+                    ? (can('inventory_edit') ? `<button class="btn btn-sm btn-primary" onclick="openStockMoveModal('manufactured')">+ وارد تصنيع</button><button class="btn btn-sm" onclick="openStockMoveModal('repDeliveries')">تسليم لمندوب</button>` : '')
+                    : `${can('inventory_edit') ? `<button class="btn btn-sm btn-primary" onclick="openStockMoveModal('repDeliveries','${safeR}')">+ تسليم</button><button class="btn btn-sm" onclick="openWarehouseTransferModal('${safeW}','الرئيسي')">↩️ إرجاع للرئيسي</button>` : ''}${repObj ? `<button class="btn btn-sm btn-wa" onclick="openRepCustodyModal('${safeR}')">📋 كشف عهدة</button>` : ''}`
+                  }
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    } else if (STATE.invTab === 'repTransfers') {
+      ensureStockMovementsShape();
+      const list = [...(DB.stockMovements.repTransfers || [])].sort((a,b) => (b.date||'').localeCompare(a.date||''));
+      content = `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">التحويل بين المخازن واسترجاع البضاعة من المناديب</h3>
+              <div class="card-sub">يدعم إرجاع البضاعة من <strong>مندوب ← الرئيسي</strong> أو نقلها من <strong>مخزن مندوب ← مخزن مندوب</strong> مع إذن نقل للتوقيع بدون أسعار.</div>
+            </div>
+            <div class="row-flex no-print" style="gap:8px;">
+              ${can('whatsapp_export') ? `<button class="btn btn-wa btn-sm" onclick="openWaPdfModal('page','inventory')">📄 واتساب PDF</button>` : ''}
+              ${can('inventory_edit') ? `<button class="btn btn-primary btn-sm" onclick="openWarehouseTransferModal()">⇄ تحويل / استرجاع جديد</button>` : ''}
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>التاريخ</th><th>من مخزن</th><th>إلى مخزن</th><th>الأصناف والكميات</th><th>إجراءات</th></tr></thead>
+              <tbody>
+                ${list.map((t, i) => `<tr>
+                  <td class="ltr">${esc(t.date)}</td>
+                  <td><span class="badge badge-warn">${esc(getWarehouseLabel(t.fromWh))}</span></td>
+                  <td><span class="badge badge-ok">${esc(getWarehouseLabel(t.toWh))}</span></td>
+                  <td class="fs-12">${Object.entries(t.items||{}).map(([k,v])=>`${prodName(k)}: <strong>${v}</strong>`).join(' • ')}${t.notes?`<div class="muted" style="font-size:11px;margin-top:2px;">📝 ${esc(t.notes)}</div>`:''}</td>
+                  <td style="white-space:nowrap;">
+                    ${can('whatsapp_export') ? `<button class="btn btn-sm btn-wa" onclick="openWaPdfModal('transfer','${esc(t.id||('idx:'+i))}')">📄 إذن نقل</button> ` : ''}
+                    ${can('edit_delete_invoices') ? `<button class="btn btn-sm btn-danger" onclick="deleteWarehouseTransfer('${esc(t.id||('idx:'+i))}')">حذف</button>` : ''}
+                  </td>
+                </tr>`).join('') || '<tr><td colspan="5" class="empty-state">لا توجد تحويلات أو مرتجعات من المناديب مسجّلة بعد</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
     } else if (STATE.invTab === 'warehouses') {
-      // Fixes the Excel #REF! error in شيت مخازن!
+      // Fixes the Excel #REF! error in شيت مخازن! (عملاء الجملة/المخازن)
       const whNames = getAllCustomerNames().filter(n => n.includes('مخزن') || n.includes('شركه'));
       const rows = whNames.map(n => ({ name: n, ...getCustomerBalance(n) })).sort((a,b)=>b.sales-a.sales);
       content = `
         <div class="card">
           <div class="card-header">
             <div>
-              <h3 class="card-title">حسابات المخازن (تم إصلاح أخطاء <code>#REF!</code> الموجودة في الإكسيل)</h3>
-              <div class="card-sub">عدد المخازن: ${rows.length}</div></div>
+              <h3 class="card-title">حسابات عملاء الجملة والمخازن (صيدليات/موزعين)</h3>
+              <div class="card-sub">عدد الحسابات: ${rows.length} — هذه مديونيات عملاء الجملة وليست مخازن بضاعة الشركة</div></div>
             </div>
           </div>
           <div class="table-wrap">
@@ -3244,7 +3523,7 @@
               <tbody>
                 ${list.map((r, i) => `<tr>
                   <td class="ltr">${esc(r.date)}</td>
-                  ${mtype==='samples'?`<td>${esc(r.rep||'الرئيسي')}</td>`:(mtype==='repDeliveries'?`<td><span class="badge badge-primary">${esc(r.rep||'عبدالله')}</span></td>`:'')}
+                  ${mtype==='samples'?`<td>${esc(getWarehouseLabel(r.rep||'الرئيسي'))}</td>`:(mtype==='repDeliveries'?`<td><span class="badge badge-primary">${esc(r.rep||'عبدالله')} ← ${esc(resolveWarehouseKey(r.rep||'عبدالله'))}</span></td>`:'')}
                   <td class="fs-12">${Object.entries(r.items).map(([k,v])=>`${prodName(k)}: <strong>${v}</strong>`).join(' • ')}${r.notes?`<div class="muted" style="font-size:11px;margin-top:2px;">📝 ${esc(r.notes)}</div>`:''}</td>
                   <td style="white-space:nowrap;">
                     ${(mtype==='repDeliveries' && can('whatsapp_export')) ? `<button class="btn btn-sm btn-wa" onclick="openWaPdfModal('delivery','${esc(r.id||('idx:'+i))}')">📄 إذن تسليم</button> ` : ''}
@@ -3260,15 +3539,17 @@
     return `
       <div class="tabs">
         <button class="tab-btn ${STATE.invTab==='stock'?'active':''}" onclick="STATE.invTab='stock';renderView()">رصيد الجرد الحي</button>
-        ${can('costs_profits') ? `<button class="tab-btn ${STATE.invTab==='warehouses'?'active':''}" onclick="STATE.invTab='warehouses';renderView()">حسابات المخازن</button>` : ''}
+        <button class="tab-btn ${STATE.invTab==='company_wh'?'active':''}" onclick="STATE.invTab='company_wh';renderView()">مخازن الشركة (${getStockWarehouses().length})</button>
         <button class="tab-btn ${STATE.invTab==='manufactured'?'active':''}" onclick="STATE.invTab='manufactured';renderView()">وارد تصنيع</button>
         <button class="tab-btn ${STATE.invTab==='repDeliveries'?'active':''}" onclick="STATE.invTab='repDeliveries';renderView()">تسليم لمندوب</button>
+        <button class="tab-btn ${STATE.invTab==='repTransfers'?'active':''}" onclick="STATE.invTab='repTransfers';renderView()">تحويل / استرجاع</button>
         <button class="tab-btn ${STATE.invTab==='samples'?'active':''}" onclick="STATE.invTab='samples';renderView()">العينات</button>
+        ${can('costs_profits') ? `<button class="tab-btn ${STATE.invTab==='warehouses'?'active':''}" onclick="STATE.invTab='warehouses';renderView()">عملاء الجملة/المخازن</button>` : ''}
       </div>
       ${content}
     `;
   }
-  function openStockMoveModal(type = 'manufactured') {
+  function openStockMoveModal(type = 'manufactured', preRep = '') {
     const whOpts = getStockWarehouses();
     const repOpts = DB.reps.map(r => r.name);
     openModal('إضافة حركة مخزون', `
@@ -3285,7 +3566,7 @@
         <div class="field" id="sm_repWrap" style="display:${type==='samples'||type==='repDeliveries'?'flex':'none'};grid-column:span 2;">
           <label id="sm_repLabel">${type==='repDeliveries'?'المندوب المستلم':'صرف العينات من مخزن'}</label>
           <select id="sm_rep">
-            ${(type==='repDeliveries' ? (repOpts.length ? repOpts : ['عبدالله']) : whOpts).map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}
+            ${(type==='repDeliveries' ? (repOpts.length ? repOpts : ['عبدالله']) : whOpts).map(n=>`<option value="${esc(n)}" ${preRep===n?'selected':''}>${esc(type==='repDeliveries' ? (n + ' ← ' + resolveWarehouseKey(n)) : getWarehouseLabel(n))}</option>`).join('')}
           </select>
         </div>
       </div>
@@ -3337,6 +3618,177 @@
       if (removed) logAudit('حذف', type==='manufactured'?'وارد تصنيع':(type==='repDeliveries'?'تسليم لمندوب':'صرف عينات'), `حذف حركة ${removed.rep||''} (${removed.date})`, summarizeItemsBrief(removed.items));
     }
     await saveDB(); renderView();
+  }
+
+
+  // =========================================================================
+  // v20: WAREHOUSE TRANSFERS (Rep -> HQ / Rep <-> Rep) & UNIFIED REP CUSTODY
+  // =========================================================================
+  function openWarehouseTransferModal(fromWh = '', toWh = '') {
+    ensureStockMovementsShape();
+    const allWhs = getStockWarehouses();
+    const defFrom = fromWh ? resolveWarehouseKey(fromWh) : (allWhs.find(w => w !== 'الرئيسي') || 'الرئيسي');
+    const defTo = toWh ? resolveWarehouseKey(toWh) : (defFrom === 'الرئيسي' ? (allWhs.find(w => w !== 'الرئيسي') || 'الرئيسي') : 'الرئيسي');
+    const { byWh } = computeStock();
+    openModal('تحويل / استرجاع بضاعة بين المخازن', `
+      <div class="grid grid-3" style="gap:10px;margin-bottom:12px;">
+        <div class="field">
+          <label>من مخزن (المسلّم) *</label>
+          <select id="tr_from" onchange="onTransferFromWhChange()">${warehouseSelectOptionsHtml(defFrom)}</select>
+        </div>
+        <div class="field">
+          <label>إلى مخزن (المستلم) *</label>
+          <select id="tr_to">${warehouseSelectOptionsHtml(defTo)}</select>
+        </div>
+        <div class="field">
+          <label>التاريخ</label>
+          <input id="tr_date" type="date" value="${todayStr()}" />
+        </div>
+      </div>
+      <div class="row-flex" style="gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" onclick="const f=document.getElementById('tr_from'),t=document.getElementById('tr_to');const tmp=f.value;f.value=t.value;t.value=tmp;onTransferFromWhChange();">⇄ تبديل المخزنين</button>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('tr_to').value='الرئيسي';">↩️ إرجاع للمخزن الرئيسي</button>
+      </div>
+      <div class="grid grid-3">
+        ${DB.products.map(p => {
+          const avail = Number((byWh[defFrom]||{})[p.key]) || 0;
+          return `<div class="field"><label>${esc(p.name)} <span class="muted fs-12" id="tr_av_${p.key}">(متاح: ${fmtInt(avail)})</span></label>${qtySelectHtml('tr_q_' + p.key, 0, '', '0')}</div>`;
+        }).join('')}
+      </div>
+      <div class="field" style="margin-top:10px;">
+        <label>ملاحظات / سبب التحويل أو الاسترجاع (اختياري — يظهر في إذن النقل)</label>
+        <input id="tr_notes" placeholder="مثال: مرتجع فائض من المندوب أو تحويل بين خطي السير..." />
+      </div>
+      ${can('whatsapp_export') ? `
+      <label class="row-flex fs-12" style="gap:8px;margin-top:8px;cursor:pointer;">
+        <input type="checkbox" id="tr_open_voucher" checked />
+        <span>فتح <strong>إذن نقل / استرجاع PDF</strong> فوراً بعد الحفظ (بدون أسعار — للتوقيع والطباعة/الواتساب)</span>
+      </label>` : ''}
+    `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveWarehouseTransfer()">💾 حفظ التحويل</button>`);
+  }
+  function onTransferFromWhChange() {
+    const fKey = resolveWarehouseKey(document.getElementById('tr_from')?.value || 'الرئيسي');
+    const { byWh } = computeStock();
+    for (const p of DB.products) {
+      const el = document.getElementById('tr_av_' + p.key);
+      if (el) el.textContent = `(متاح: ${fmtInt((byWh[fKey]||{})[p.key] || 0)})`;
+    }
+  }
+  async function saveWarehouseTransfer() {
+    ensureStockMovementsShape();
+    const fromWh = resolveWarehouseKey(document.getElementById('tr_from')?.value || 'الرئيسي');
+    const toWh = resolveWarehouseKey(document.getElementById('tr_to')?.value || 'الرئيسي');
+    const date = document.getElementById('tr_date')?.value || todayStr();
+    if (fromWh === toWh) { toast('اختار مخزنين مختلفين للتحويل'); return; }
+    const items = {};
+    for (const p of DB.products) {
+      const q = parseFloat(document.getElementById('tr_q_' + p.key)?.value) || 0;
+      if (q > 0) items[p.key] = q;
+    }
+    if (!Object.keys(items).length) { toast('أدخل كمية موجبة لصنف واحد على الأقل'); return; }
+    const notes = (document.getElementById('tr_notes')?.value || '').trim();
+    const openVoucherAfter = !!(document.getElementById('tr_open_voucher')?.checked);
+    const rec = { id: nextId(DB.stockMovements.repTransfers, 'tr'), type: 'repTransfers', date, fromWh, toWh, items, notes };
+    DB.stockMovements.repTransfers.push(rec);
+    enqueueSync('stock_repTransfers', rec.id, rec, false);
+    logAudit('إضافة', 'تحويل مخزون', `${getWarehouseLabel(fromWh)} ← ${getWarehouseLabel(toWh)} (${date})`, `${summarizeItemsBrief(items)}${notes ? ' | ' + notes : ''}`);
+    await saveDB();
+    closeModal();
+    STATE.invTab = 'repTransfers';
+    STATE.view = 'inventory';
+    renderView();
+    toast('تم تسجيل حركة التحويل وتحديث أرصدة المخزنين ✓');
+    if (openVoucherAfter && can('whatsapp_export')) {
+      setTimeout(() => openWaPdfModal('transfer', rec.id), 120);
+    }
+  }
+  async function deleteWarehouseTransfer(idOrIdx) {
+    ensureStockMovementsShape();
+    if (!confirm('حذف حركة التحويل / الاسترجاع؟')) return;
+    const arr = DB.stockMovements.repTransfers;
+    const sorted = [...arr].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+    const target = String(idOrIdx).startsWith('idx:')
+      ? sorted[parseInt(String(idOrIdx).slice(4), 10)]
+      : arr.find(x => eqId(x.id, idOrIdx));
+    const realIdx = target ? arr.indexOf(target) : -1;
+    if (realIdx >= 0) {
+      const removed = arr.splice(realIdx, 1)[0];
+      if (removed && removed.id) enqueueSync('stock_repTransfers', removed.id, null, true);
+      if (removed) logAudit('حذف', 'تحويل مخزون', `${getWarehouseLabel(removed.fromWh)} ← ${getWarehouseLabel(removed.toWh)} (${removed.date})`, summarizeItemsBrief(removed.items));
+    }
+    await saveDB();
+    renderView();
+  }
+  function openRepCustodyModal(repName) {
+    const d = getRepCustodyDetail(repName);
+    const safeR = esc(repName).replace(/'/g, "\\'");
+    const safeW = esc(d.whKey).replace(/'/g, "\\'");
+    const body = `
+      <div class="grid grid-4" style="gap:8px;margin-bottom:12px;">
+        <div class="kpi-card" style="padding:10px;">
+          <div class="kpi-label"><span>عبوات العهدة الحالية</span></div>
+          <div class="kpi-value tabular text-primary" style="font-size:20px;">${fmtInt(d.totals.balance)}</div>
+          <div class="kpi-foot">${esc(d.whKey)}</div>
+        </div>
+        <div class="kpi-card" style="padding:10px;">
+          <div class="kpi-label"><span>إجمالي المسلّم/الوارد</span></div>
+          <div class="kpi-value tabular" style="font-size:20px;">${fmtInt(d.totals.delivered + d.totals.transferredIn + d.totals.mfgIn)}</div>
+          <div class="kpi-foot">أول المدة: ${fmtInt(d.totals.opening)} • مرتجع سليم: ${fmtInt(d.totals.returnedGood)}</div>
+        </div>
+        <div class="kpi-card" style="padding:10px;">
+          <div class="kpi-label"><span>المباع + البونص</span></div>
+          <div class="kpi-value tabular" style="font-size:20px;">${fmtInt(d.totals.sold)}</div>
+          <div class="kpi-foot">عينات: ${fmtInt(d.totals.samples)} • إرجاع للرئيسي: ${fmtInt(d.totals.transferredOut)}</div>
+        </div>
+        <div class="kpi-card" style="padding:10px;">
+          <div class="kpi-label"><span>العهدة النقدية</span></div>
+          <div class="kpi-value tabular ${d.cash.custody>0?'text-warn':'text-ok'}" style="font-size:20px;">${fmt(d.cash.custody,0)}</div>
+          <div class="kpi-foot">ج.م متبقية طرف المندوب</div>
+        </div>
+      </div>
+      <div class="fw-700" style="margin-bottom:6px;">1️⃣ جرد عهدة البضاعة — ${esc(d.whKey)}</div>
+      <div class="table-wrap" style="margin-bottom:14px;">
+        <table>
+          <thead><tr><th>الصنف</th><th>أول المدة</th><th>تسليم</th><th>تحويل وارد</th><th>مرتجع سليم</th><th>مباع+بونص</th><th>عينات</th><th>إرجاع صادر</th><th>الرصيد الحالي</th></tr></thead>
+          <tbody>
+            ${d.rows.map(r => `<tr>
+              <td class="fw-700">${esc(r.product.name)}</td>
+              <td class="num-cell">${fmtInt(r.opening)}</td>
+              <td class="num-cell text-ok">${fmtInt(r.delivered + r.mfgIn)}</td>
+              <td class="num-cell">${fmtInt(r.transferredIn)}</td>
+              <td class="num-cell">${fmtInt(r.returnedGood)}</td>
+              <td class="num-cell text-err">${fmtInt(r.sold)}</td>
+              <td class="num-cell">${fmtInt(r.samples)}</td>
+              <td class="num-cell text-warn">${fmtInt(r.transferredOut)}</td>
+              <td class="num-cell fw-800 ${r.balance<0?'text-err':'text-primary'}">${fmtInt(r.balance)}</td>
+            </tr>`).join('')}
+            <tr style="font-weight:800;background:var(--secondary);">
+              <td>الإجمالي</td>
+              <td class="num-cell">${fmtInt(d.totals.opening)}</td>
+              <td class="num-cell">${fmtInt(d.totals.delivered + d.totals.mfgIn)}</td>
+              <td class="num-cell">${fmtInt(d.totals.transferredIn)}</td>
+              <td class="num-cell">${fmtInt(d.totals.returnedGood)}</td>
+              <td class="num-cell">${fmtInt(d.totals.sold)}</td>
+              <td class="num-cell">${fmtInt(d.totals.samples)}</td>
+              <td class="num-cell">${fmtInt(d.totals.transferredOut)}</td>
+              <td class="num-cell text-primary">${fmtInt(d.totals.balance)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="fw-700" style="margin-bottom:6px;">2️⃣ عهدة الفلوس (النقدية)</div>
+      <div class="grid grid-4" style="gap:8px;">
+        <div class="kpi-card" style="padding:10px;"><div class="kpi-label"><span>أول المدة + التحصيلات</span></div><div class="fw-800 tabular text-ok" style="font-size:16px;">${fmt(d.cash.openCash + d.cash.col)} ج.م</div></div>
+        <div class="kpi-card" style="padding:10px;"><div class="kpi-label"><span>المصروفات</span></div><div class="fw-800 tabular text-err" style="font-size:16px;">${fmt(d.cash.exp)} ج.م</div></div>
+        <div class="kpi-card" style="padding:10px;"><div class="kpi-label"><span>التوريدات للشركة</span></div><div class="fw-800 tabular" style="font-size:16px;">${fmt(d.cash.hov)} ج.م</div></div>
+        <div class="kpi-card" style="padding:10px;"><div class="kpi-label"><span>الرصيد النقدي المتبقي</span></div><div class="fw-800 tabular ${d.cash.custody>0?'text-warn':'text-ok'}" style="font-size:16px;">${fmt(d.cash.custody)} ج.م</div></div>
+      </div>
+    `;
+    openModal(`كشف عهدة المندوب الشامل: ${repName}`, body, `
+      ${can('whatsapp_export') ? `<button class="btn btn-wa" onclick="openWaPdfModal('custody','${safeR}')">📄 طباعة / واتساب PDF</button>` : ''}
+      ${can('inventory_edit') ? `<button class="btn" onclick="openStockMoveModal('repDeliveries','${safeR}')">+ تسليم بضاعة</button><button class="btn" onclick="openWarehouseTransferModal('${safeW}','الرئيسي')">↩️ إرجاع للرئيسي</button>` : ''}
+      <button class="btn btn-primary" onclick="closeModal()">إغلاق</button>
+    `);
   }
 
   // =========================================================================
@@ -4151,7 +4603,7 @@
       const mSel = STATE.reportMonth || '';
       const repMatch = (row, isSale) => {
         if (repSel === 'all') return true;
-        const rName = row.rep || (isSale && DB.reps.some(x=>x.name===row.warehouse) ? row.warehouse : '');
+        const rName = row.rep || (isSale ? getRepNameByWarehouse(row.warehouse) : '');
         return rName === repSel;
       };
       const periodMatch = (d) => d && d.startsWith(yr + '-' + mSel);
@@ -4338,7 +4790,7 @@
       const srcYr = DB.sales.filter(s => s.date && s.date.startsWith(yr + '-'));
       const src = srcYr.length ? srcYr : DB.sales;
       for (const s of src) {
-        const k = mode === 'gov' ? s.governorate : (mode === 'city' ? s.city : (isRep ? (s.rep || (DB.reps.some(x=>x.name===s.warehouse)?s.warehouse:'')) : s.customer));
+        const k = mode === 'gov' ? s.governorate : (mode === 'city' ? s.city : (isRep ? (s.rep || getRepNameByWarehouse(s.warehouse)) : s.customer));
         if (k && (k in score)) score[k] += Number(s.total) || 0;
       }
       const ranked = [...opts].sort((x, y) => score[y] - score[x]);
@@ -4425,7 +4877,7 @@
     const mSel = c.month || '';
     const periodPrefix = String(yr) + '-' + (mSel ? mSel + '-' : '');
     const repNamesSet = new Set((DB.reps || []).map(r => r.name));
-    const repKey = (row, kind) => row.rep || (kind === 'sale' && repNamesSet.has(row.warehouse) ? row.warehouse : '');
+    const repKey = (row, kind) => row.rep || (kind === 'sale' ? (repNamesSet.has(row.warehouse) ? row.warehouse : getRepNameByWarehouse(row.warehouse)) : '');
 
     let sideA, sideB, periodLabel = '', modeLabel = '', showMonthlyChart = true;
     if (c.mode === 'gov') {
@@ -5370,10 +5822,12 @@
 
     // 9. Stock Movements
     const smAll = [];
-    ['manufactured','repDeliveries','samples'].forEach(t => {
-      const lbl = t==='manufactured'?'وارد تصنيع':(t==='repDeliveries'?'تسليم لمندوب':'صرف عينات');
+    ensureStockMovementsShape();
+    ['manufactured','repDeliveries','repTransfers','samples'].forEach(t => {
+      const lbl = t==='manufactured'?'وارد تصنيع':(t==='repDeliveries'?'تسليم لمندوب':(t==='repTransfers'?'تحويل / استرجاع':'صرف عينات'));
       (DB.stockMovements[t] || []).forEach(r => {
-        smAll.push([r.date || '', lbl, r.rep || 'الرئيسي', prods.map(p=>((r.items||{})[p.key]||0)?`${p.name}:${r.items[p.key]}`:'').filter(Boolean).join('، '), r.notes || '']);
+        const who = t==='repTransfers' ? `${getWarehouseLabel(r.fromWh)} ← ${getWarehouseLabel(r.toWh)}` : (r.rep ? resolveWarehouseKey(r.rep) : 'الرئيسي');
+        smAll.push([r.date || '', lbl, who, prods.map(p=>((r.items||{})[p.key]||0)?`${p.name}:${r.items[p.key]}`:'').filter(Boolean).join('، '), r.notes || '']);
       });
     });
     smAll.sort((a,b) => (b[0]||'').localeCompare(a[0]||''));
@@ -5385,15 +5839,16 @@
 
     // 10. Reps & Commissions
     const rRows = (DB.reps || []).map(r => {
-      const cust = getRepCustody(r.name);
+      const det = getRepCustodyDetail(r.name);
+      const cust = det.cash;
       const cm = computeRepCommission(r, yr, '');
-      return [r.name, r.governorate || '', r.phone || '', bpRound2(r.target || 0), bpRound2(r.commissionPct || 0),
+      return [r.name, det.whKey, det.totals.balance, r.governorate || '', r.phone || '', bpRound2(r.target || 0), bpRound2(r.commissionPct || 0),
         cm.basisLabel, bpRound2(cm.repSales), bpRound2(cm.repCols), bpRound2(cm.commission),
         bpRound2(cust.col), bpRound2(cust.exp), bpRound2(cust.hov), bpRound2(cust.custody)];
     });
     const sReps = {
       name: 'المناديب والعمولات',
-      headers: ['المندوب', 'المحافظة / الخط', 'الموبايل', 'الهدف الشهري', 'العمولة %', 'الأساس', `مبيعات ${yr}`, `تحصيلات ${yr}`, `عمولة ${yr}`, 'إجمالي التحصيلات', 'إجمالي المصروفات', 'تسليمات العهدة', 'العهدة الحالية'],
+      headers: ['المندوب', 'المخزن المربوط', 'عبوات العهدة', 'المحافظة / الخط', 'الموبايل', 'الهدف الشهري', 'العمولة %', 'الأساس', `مبيعات ${yr}`, `تحصيلات ${yr}`, `عمولة ${yr}`, 'إجمالي التحصيلات', 'إجمالي المصروفات', 'تسليمات العهدة', 'العهدة النقدية'],
       rows: rRows
     };
 
@@ -5544,11 +5999,11 @@
       wrap.style.display = 'flex';
       lbl.textContent = 'المندوب المستلم';
       const opts = DB.reps.map(r => r.name);
-      sel.innerHTML = (opts.length ? opts : ['عبدالله']).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+      sel.innerHTML = (opts.length ? opts : ['عبدالله']).map(n => `<option value="${esc(n)}">${esc(n + ' ← ' + resolveWarehouseKey(n))}</option>`).join('');
     } else {
       wrap.style.display = 'flex';
       lbl.textContent = 'صرف العينات من مخزن';
-      sel.innerHTML = getStockWarehouses().map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+      sel.innerHTML = getStockWarehouses().map(n => `<option value="${esc(n)}">${esc(getWarehouseLabel(n))}</option>`).join('');
     }
   }
 
@@ -5566,28 +6021,31 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>اسم المندوب</th><th>المحافظة / الخط</th><th>الموبايل</th><th>الهدف الشهري</th><th>العمولة %</th><th>تحصيلات</th><th>العهدة</th><th>إجراءات</th></tr></thead>
+            <thead><tr><th>اسم المندوب</th><th>المخزن المربوط</th><th>عبوات العهدة</th><th>المحافظة / الخط</th><th>الموبايل</th><th>الهدف الشهري</th><th>العمولة %</th><th>العهدة النقدية</th><th>إجراءات</th></tr></thead>
             <tbody>
-              ${DB.reps.map((r, i) => {
-                const col = DB.collections.filter(c=>c.rep===r.name).reduce((a,c)=>a+(Number(c.amount)||0), 0);
-                const exp = DB.expenses.filter(e=>e.rep===r.name).reduce((a,e)=>a+(Number(e.amount)||0), 0);
-                const hov = DB.handovers.filter(h=>h.rep===r.name).reduce((a,h)=>a+(Number(h.amount)||0), 0);
-                const cust = col - exp - hov;
+              ${(() => { const _stk = computeStock(); return DB.reps.map((r, i) => {
+                const cashInfo = getRepCustody(r.name);
+                const cust = cashInfo.custody;
+                const whKey = getRepWarehouse(r);
+                const whUnits = getWarehouseTotalUnits(whKey, _stk);
                 const basisAr = r.commissionBasis === 'sales' ? 'بيع' : 'تحصيل';
+                const safeR = esc(r.name).replace(/'/g, "\\'");
                 return `<tr>
                   <td class="fw-700">${esc(r.name)}</td>
+                  <td><span class="badge badge-primary">${esc(whKey)}</span></td>
+                  <td class="num-cell fw-700">${fmtInt(whUnits)}</td>
                   <td>${esc(r.governorate||'—')}</td>
                   <td class="ltr">${esc(r.phone||'—')}</td>
                   <td class="num-cell">${Number(r.target)>0?fmt(r.target,0):'—'}</td>
                   <td class="num-cell">${Number(r.commissionPct)>0?`${Number(r.commissionPct)}% <span class="fs-12 muted">(${basisAr})</span>`:'—'}</td>
-                  <td class="num-cell text-ok">${fmt(col,0)}</td>
                   <td class="num-cell fw-700 ${cust>0?'text-warn':'text-ok'}">${fmt(cust,0)}</td>
                   <td style="white-space:nowrap;">
+                    <button class="btn btn-sm btn-wa" onclick="openRepCustodyModal('${safeR}')">📋 كشف عهدة</button>
                     <button class="btn btn-sm" onclick="openRepModal(${i})">تعديل</button>
                     <button class="btn btn-sm btn-danger" onclick="deleteRep(${i})">حذف</button>
                   </td>
                 </tr>`;
-              }).join('') || '<tr><td colspan="8" class="empty-state">لا يوجد مناديب مسجلون</td></tr>'}
+              }).join('') || '<tr><td colspan="9" class="empty-state">لا يوجد مناديب مسجلون</td></tr>'; })()}
             </tbody>
           </table>
         </div>
@@ -5688,19 +6146,42 @@
         </div>
       `;
     } else if (STATE.adminTab === 'warehouses') {
+      const _stk = computeStock();
       body = `
         <div class="row-flex between" style="margin-bottom:12px;">
           <div>
             <div class="fw-700">إدارة مخازن الشركة والمناديب (${DB.warehouses.length})</div>
-            <div class="fs-12 muted">المخازن تظهر أوتوماتيك في المبيعات وحركات الجرد.</div>
+            <div class="fs-12 muted">كل مندوب يأخذ مخزناً فرعياً مربوطاً به تلقائياً ويظهر هنا وفي المبيعات والجرد والمرتجعات.</div>
           </div>
-          <button class="btn btn-primary btn-sm" onclick="openWarehouseModal()">+ مخزن جديد</button>
+          <div class="row-flex" style="gap:8px;">
+            <button class="btn btn-sm" onclick="STATE.invTab='company_wh';navigate('inventory')">📦 عرض كروت المخازن</button>
+            <button class="btn btn-primary btn-sm" onclick="openWarehouseModal()">+ مخزن مستقل جديد</button>
+          </div>
         </div>
-        <div class="row-flex" style="gap:8px;flex-wrap:wrap;">
-          ${DB.warehouses.map((w,i) => `<div class="chip" style="padding:8px 12px;">
-            <span class="fw-700">${esc(w)}</span>
-            ${w!=='الرئيسي'?`<button class="btn btn-sm btn-danger" style="padding:2px 6px;" onclick="deleteWarehouse(${i})">✕</button>`:'<span class="badge badge-ok">أساسي</span>'}
-          </div>`).join('')}
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>اسم المخزن</th><th>النوع</th><th>المندوب المسؤول</th><th>الرصيد الحالي (عبوة)</th><th>إجراءات</th></tr></thead>
+            <tbody>
+              ${DB.warehouses.map((w, i) => {
+                const isMain = w === 'الرئيسي';
+                const repObj = isMain ? null : getRepByWarehouse(w);
+                const units = getWarehouseTotalUnits(w, _stk);
+                const safeW = esc(w).replace(/'/g, "\\'");
+                const safeR = repObj ? esc(repObj.name).replace(/'/g, "\\'") : '';
+                return `<tr>
+                  <td class="fw-700">${isMain ? '🏢 المخزن الرئيسي' : esc(w)}</td>
+                  <td><span class="badge ${isMain?'badge-ok':(repObj?'badge-primary':'badge-neutral')}">${isMain?'رئيسي (الشركة)':(repObj?'مخزن مندوب':'فرعي مستقل')}</span></td>
+                  <td>${repObj ? esc(repObj.name) : '—'}</td>
+                  <td class="num-cell fw-700">${fmtInt(units)}</td>
+                  <td style="white-space:nowrap;">
+                    ${repObj ? `<button class="btn btn-sm btn-wa" onclick="openRepCustodyModal('${safeR}')">📋 كشف عهدة</button> ` : ''}
+                    ${!isMain ? `<button class="btn btn-sm" onclick="openWarehouseTransferModal('${safeW}','الرئيسي')">↩️ إرجاع</button> ` : ''}
+                    ${(!isMain && !repObj) ? `<button class="btn btn-sm btn-danger" onclick="deleteWarehouse(${i})">حذف</button>` : (repObj ? '<span class="muted fs-12">مربوط بمندوب</span>' : '')}
+                  </td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
         </div>
       `;
     }
@@ -5719,13 +6200,24 @@
   }
 
   // ---- Reps CRUD ----
+  function onRepNameAutoWh(val) {
+    const whEl = document.getElementById('rp_wh');
+    if (!whEl || whEl.dataset.manual === '1') return;
+    whEl.value = val.trim() ? defaultRepWarehouseName(val) : '';
+  }
   function openRepModal(idx = null) {
     const r = (idx !== null && DB.reps[idx]) ? DB.reps[idx] : null;
-    openModal(r ? `تعديل بيانات المندوب: ${r.name}` : 'إضافة مندوب جديد', `
+    const initWh = r ? getRepWarehouse(r) : '';
+    openModal(r ? `تعديل بيانات المندوب: ${r.name}` : 'إضافة مندوب جديد ومخزنه الفرعي', `
       <div class="grid" style="gap:10px;">
-        <div class="field"><label>اسم المندوب *</label><input id="rp_name" value="${esc(r?r.name:'')}" placeholder="مثال: محمد علي" /></div>
-        <div class="field"><label>المحافظة / خط السير</label><input id="rp_gov" list="dlGovs" value="${esc(r?r.governorate:'')}" placeholder="مثال: ق & م أو الشرقيه" /></div>
-        <div class="field"><label>رقم الموبايل / واتساب</label><input id="rp_phone" class="ltr" value="${esc(r?(r.phone||''):'')}" placeholder="010xxxxxxxx" /></div>
+        <div class="grid grid-2" style="gap:8px;">
+          <div class="field"><label>اسم المندوب *</label><input id="rp_name" value="${esc(r?r.name:'')}" placeholder="مثال: عبدالله" oninput="onRepNameAutoWh(this.value)" /></div>
+          <div class="field"><label>المخزن الفرعي المربوط به *</label><input id="rp_wh" value="${esc(initWh)}" data-manual="${r?'1':'0'}" placeholder="مثال: مخزن عبدالله" oninput="this.dataset.manual='1'" /></div>
+        </div>
+        <div class="grid grid-2" style="gap:8px;">
+          <div class="field"><label>المحافظة / خط السير</label><input id="rp_gov" list="dlGovs" value="${esc(r?r.governorate:'')}" placeholder="مثال: القليوبية" /></div>
+          <div class="field"><label>رقم الموبايل / واتساب</label><input id="rp_phone" class="ltr" value="${esc(r?(r.phone||''):'')}" placeholder="010xxxxxxxx" /></div>
+        </div>
         <div class="grid grid-3" style="gap:8px;">
           <div class="field"><label>الهدف الشهري (Target ج.م)</label><input id="rp_target" type="number" min="0" step="100" value="${r && r.target ? r.target : ''}" placeholder="مثال: 100000" /></div>
           <div class="field"><label>نسبة العمولة (%)</label><input id="rp_commPct" type="number" min="0" max="100" step="0.25" value="${r && r.commissionPct ? r.commissionPct : ''}" placeholder="مثال: 2" /></div>
@@ -5736,35 +6228,54 @@
             </select>
           </div>
         </div>
-        <div class="fs-12 muted">سيأخذ المندوب تلقائياً: كارت عهدة، مخزن خاص به، حساب التارجت والعمولة تلقائياً في تقرير المناديب، وظهور مباشر في التحصيل والمصروفات وتسليم البضاعة.</div>
+        <div class="fs-12 muted">بمجرد الحفظ يُضاف <strong>المخزن الفرعي</strong> تلقائياً في قائمة مخازن الشركة، ويُربط بالمندوب في المبيعات والتسليم والمرتجعات وكشف العهدة الشامل (بضاعة + فلوس).</div>
       </div>
     `, `<button class="btn" onclick="closeModal()">إلغاء</button><button class="btn btn-primary" onclick="saveRep(${idx===null?'null':idx})">💾 حفظ</button>`, true);
   }
   async function saveRep(idx) {
+    ensureStockMovementsShape();
     const name = document.getElementById('rp_name').value.trim();
+    const rawWh = (document.getElementById('rp_wh')?.value || '').trim();
+    const warehouseName = rawWh ? rawWh : defaultRepWarehouseName(name);
     const governorate = document.getElementById('rp_gov').value.trim();
     const phone = document.getElementById('rp_phone').value.trim();
     const target = Math.max(0, parseFloat(document.getElementById('rp_target')?.value) || 0);
     const commissionPct = Math.max(0, Math.min(100, parseFloat(document.getElementById('rp_commPct')?.value) || 0));
     const commissionBasis = (document.getElementById('rp_commBasis')?.value === 'sales') ? 'sales' : 'collections';
     if (!name) { toast('أدخل اسم المندوب'); return; }
+    if (warehouseName === 'الرئيسي' || warehouseName === 'المخزن الرئيسي') { toast('لا يمكن ربط مندوب بالمخزن الرئيسي — اكتب اسماً فرعياً مثل: مخزن ' + name); return; }
+    const whConflict = DB.reps.some((x, i) => i !== idx && getRepWarehouse(x) === warehouseName);
+    if (whConflict) { toast('اسم المخزن "' + warehouseName + '" مربوط بالفعل بمندوب آخر'); return; }
     if (idx === null) {
       if (DB.reps.some(x => x.name === name)) { toast('المندوب موجود بالفعل'); return; }
-      DB.reps.push({ name, governorate, phone, target, commissionPct, commissionBasis });
-      logAudit('إضافة', 'مندوب', `إضافة مندوب: ${name}`, `خط: ${governorate||'—'} | هدف شهري: ${fmt(target,0)} | عمولة: ${commissionPct}% (${commissionBasis==='sales'?'بيع':'تحصيل'})`);
+      DB.reps.push({ name, warehouseName, governorate, phone, target, commissionPct, commissionBasis });
+      if (!DB.warehouses.includes(warehouseName)) DB.warehouses.push(warehouseName);
+      logAudit('إضافة', 'مندوب', `إضافة مندوب: ${name}`, `مخزن: ${warehouseName} | خط: ${governorate||'—'} | هدف شهري: ${fmt(target,0)} | عمولة: ${commissionPct}% (${commissionBasis==='sales'?'بيع':'تحصيل'})`);
     } else {
       const oldRep = DB.reps[idx];
       const oldName = oldRep.name;
-      DB.reps[idx] = { ...oldRep, name, governorate, phone, target, commissionPct, commissionBasis };
-      logAudit('تعديل', 'مندوب', `تعديل بيانات المندوب: ${name}`, `قبل: هدف ${fmt(oldRep.target||0,0)} / ${oldRep.commissionPct||0}% ← بعد: هدف ${fmt(target,0)} / ${commissionPct}%`);
+      const oldWh = getRepWarehouse(oldRep);
+      DB.reps[idx] = { ...oldRep, name, warehouseName, governorate, phone, target, commissionPct, commissionBasis };
+      logAudit('تعديل', 'مندوب', `تعديل بيانات المندوب: ${name}`, `مخزن: ${oldWh} ← ${warehouseName} | هدف: ${fmt(target,0)} / ${commissionPct}%`);
       if (oldName !== name) {
         // Rename references seamlessly so history stays intact!
         DB.collections.forEach(c => { if (c.rep === oldName) { c.rep = name; enqueueSync('collections', c.id, c, false); } });
         DB.expenses.forEach(e => { if (e.rep === oldName) { e.rep = name; enqueueSync('expenses', e.id, e, false); } });
         DB.handovers.forEach(h => { if (h.rep === oldName) { h.rep = name; enqueueSync('handovers', h.id, h, false); } });
-        DB.sales.forEach(s => { if (s.warehouse === oldName) { s.warehouse = name; enqueueSync('sales', s.id, s, false); } });
+        DB.sales.forEach(s => { if (s.rep === oldName) { s.rep = name; enqueueSync('sales', s.id, s, false); } });
         ['repDeliveries','samples'].forEach(t => (DB.stockMovements[t]||[]).forEach(m => { if (m.rep === oldName) { m.rep = name; enqueueSync('stock_'+t, m.id, m, false); } }));
-        DB.warehouses = DB.warehouses.map(w => w === oldName ? name : w);
+      }
+      if (oldWh !== warehouseName || oldName !== name) {
+        const matchOld = w => (w === oldWh || w === oldName);
+        DB.sales.forEach(s => { if (matchOld(s.warehouse)) { s.warehouse = warehouseName; enqueueSync('sales', s.id, s, false); } });
+        ensureReturns().forEach(ret => { if (ret.condition === 'good' && matchOld(ret.warehouse)) { ret.warehouse = warehouseName; enqueueSync('returns', ret.id, ret, false); } });
+        (DB.stockMovements.repTransfers||[]).forEach(t => {
+          let ch = false;
+          if (matchOld(t.fromWh)) { t.fromWh = warehouseName; ch = true; }
+          if (matchOld(t.toWh)) { t.toWh = warehouseName; ch = true; }
+          if (ch) enqueueSync('stock_repTransfers', t.id, t, false);
+        });
+        DB.warehouses = DB.warehouses.map(w => matchOld(w) ? warehouseName : w);
       }
     }
     ensureMasterData();
@@ -5772,6 +6283,7 @@
     await saveDB();
     closeModal();
     renderView();
+    toast(idx === null ? `تمت إضافة المندوب "${name}" ومخزنه "${warehouseName}" ✓` : `تم تحديث بيانات المندوب ومخزنه "${warehouseName}" ✓`);
   }
   async function deleteRep(idx) {
     const r = DB.reps[idx];
@@ -5986,6 +6498,8 @@
   async function deleteWarehouse(idx) {
     const w = DB.warehouses[idx];
     if (!w || w === 'الرئيسي') return;
+    const owner = getRepByWarehouse(w);
+    if (owner) { toast(`هذا المخزن مربوط بالمندوب "${owner.name}" — عدّله من تبويب المناديب`); return; }
     if (!confirm(`حذف مخزن "${w}" من القائمة؟`)) return;
     DB.warehouses.splice(idx, 1);
     syncLists();
@@ -7151,7 +7665,7 @@
         date: rec.date || todayStr(),
         customer: `المندوب المستلم: ${repName}`,
         address: rec.notes ? `ملاحظات: ${rec.notes}` : 'التسليم من المخزن الرئيسي — بدون أسعار',
-        warehouse: 'المخزن الرئيسي ← ' + repName,
+        warehouse: 'المخزن الرئيسي ← ' + resolveWarehouseKey(repName),
         isInvoice: true, showTaxInfo: false, hasTotalRow: true, accentLastCol: false,
         sigLabels: ['توقيع المسلّم (أمين المخزن)', 'توقيع المستلم (المندوب)'],
         footerNote: 'يُعتمد هذا الإذن كسند عهدة بضاعة للمندوب بعد التوقيع من الطرفين.',
@@ -7167,6 +7681,95 @@
           { label: 'عدد الأصناف', value: String(entries.length), color: '#0f172a' },
           { label: 'إجمالي العبوات المسلّمة', value: fmtInt(totalUnits) + ' عبوة', color: '#0f766e' },
           { label: 'المستلم (المندوب)', value: repName, color: '#0284c7' },
+        ]
+      };
+    }
+
+
+    // 2d. Warehouse Transfer / Return-to-HQ Voucher PDF (STRICTLY NO prices, NO CR/TaxID!)
+    if (kind === 'transfer') {
+      ensureStockMovementsShape();
+      const list = [...(DB.stockMovements.repTransfers || [])].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+      const rec = String(ref).startsWith('idx:')
+        ? list[parseInt(String(ref).slice(4), 10)]
+        : (list.find(x => eqId(x.id, ref)) || list[0]);
+      if (!rec) return null;
+      const fromLbl = getWarehouseLabel(rec.fromWh);
+      const toLbl = getWarehouseLabel(rec.toWh);
+      const entries = Object.entries(rec.items || {}).filter(([,v]) => Number(v) > 0);
+      const totalUnits = entries.reduce((a, [,v]) => a + (Number(v) || 0), 0);
+      const rows = entries.map(([k, v], i) => [String(i + 1), prodName(k), fmtInt(v), 'سليم / مطابق']);
+      rows.push(['', 'إجمالي العبوات المحوّلة', fmtInt(totalUnits), `${entries.length} صنف`]);
+      return {
+        fileName: `Bonita-Transfer-${String(rec.id || rec.date).replace(/[^a-zA-Z0-9_-]/g,'')}.pdf`,
+        phone: (getRepByWarehouse(rec.fromWh) || getRepByWarehouse(rec.toWh) || {}).phone || '',
+        title: toLbl === 'المخزن الرئيسي' ? 'إذن استرجاع بضاعة للمخزن الرئيسي' : 'إذن نقل بضاعة بين المخازن',
+        docNoLabel: 'رقم الإذن', docNo: String(rec.id || rec.date),
+        date: rec.date || todayStr(),
+        customer: `${fromLbl} ← ${toLbl}`,
+        address: rec.notes ? `ملاحظات: ${rec.notes}` : 'حركة مخزون داخلية — بدون أسعار',
+        warehouse: `${fromLbl} ← ${toLbl}`,
+        isInvoice: true, showTaxInfo: false, hasTotalRow: true, accentLastCol: false,
+        sigLabels: [`توقيع المسلّم (${fromLbl})`, `توقيع المستلم (${toLbl})`],
+        footerNote: 'يُعتمد هذا الإذن كسند تسوية لعهدة البضاعة بعد التوقيع من الطرفين.',
+        textFallback: () => `*إذن نقل / استرجاع بضاعة — ${DB.meta.companyAr}*\nالتاريخ: ${rec.date}\nمن: *${fromLbl}*\nإلى: *${toLbl}*\n` + entries.map(([k,v])=>`• ${prodName(k)}: ${fmtInt(v)} عبوة`).join('\n') + `\n*إجمالي العبوات: ${fmtInt(totalUnits)}*${rec.notes?'\nملاحظات: '+rec.notes:''}`,
+        columns: equalCols([
+          { label: 'م', w: 10, dir: 'ltr' },
+          { label: 'اسم الصنف', w: 46, align: 'right' },
+          { label: 'الكمية (عبوة)', w: 20, dir: 'ltr' },
+          { label: 'الحالة / ملاحظة', w: 24, align: 'center' },
+        ]),
+        rows,
+        summary: [
+          { label: 'من مخزن', value: fromLbl, color: '#d97706' },
+          { label: 'إلى مخزن', value: toLbl, color: '#0f766e' },
+          { label: 'إجمالي العبوات', value: fmtInt(totalUnits) + ' عبوة', color: '#0f172a' },
+        ]
+      };
+    }
+
+    // 2e. Unified Rep Custody PDF (Goods + Cash in one clean report, NO CR/TaxID!)
+    if (kind === 'custody') {
+      const d = getRepCustodyDetail(ref);
+      const rows = d.rows.map(r => [
+        r.product.name, fmtInt(r.opening), fmtInt(r.delivered + r.mfgIn),
+        fmtInt(r.transferredIn), fmtInt(r.returnedGood), fmtInt(r.sold),
+        fmtInt(r.samples), fmtInt(r.transferredOut), fmtInt(r.balance)
+      ]);
+      rows.push([
+        'الإجمالي', fmtInt(d.totals.opening), fmtInt(d.totals.delivered + d.totals.mfgIn),
+        fmtInt(d.totals.transferredIn), fmtInt(d.totals.returnedGood), fmtInt(d.totals.sold),
+        fmtInt(d.totals.samples), fmtInt(d.totals.transferredOut), fmtInt(d.totals.balance)
+      ]);
+      return {
+        fileName: `Bonita-Custody-${String(ref).replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g,'_')}-${todayStr()}.pdf`,
+        phone: (d.rep && d.rep.phone) || '',
+        title: `كشف عهدة المندوب الشامل (بضاعة + نقدية)`,
+        docNoLabel: 'المخزن المربوط', docNo: d.whKey,
+        date: todayStr(),
+        customer: `المندوب: ${d.repName}${d.rep && d.rep.governorate ? ' — ' + d.rep.governorate : ''}`,
+        address: `ملخص العهدة النقدية: تحصيل ${fmt(d.cash.openCash+d.cash.col,0)} | مصروفات ${fmt(d.cash.exp,0)} | توريدات ${fmt(d.cash.hov,0)} | متبقي ${fmt(d.cash.custody,0)} ج.م`,
+        landscape: true, showTaxInfo: false, hasTotalRow: true, accentLastCol: true,
+        sigLabels: ['توقيع أمين المخزن / الحسابات', `توقيع المندوب (${d.repName})`],
+        footerNote: 'يُطابق الرصيد الفعلي للبضاعة والنقدية مع المندوب عند الجرد الدوري.',
+        textFallback: () => `*كشف عهدة ${d.repName} (${d.whKey}) — ${DB.meta.companyAr}*\nالتاريخ: ${todayStr()}\n• إجمالي عبوات العهدة الحالية: *${fmtInt(d.totals.balance)} عبوة*\n• العهدة النقدية المتبقية: *${fmt(d.cash.custody,0)} ج.م*`,
+        columns: equalCols([
+          { label: 'الصنف', w: 24, align: 'right' },
+          { label: 'أول المدة', w: 9, dir: 'ltr' },
+          { label: 'تسليم', w: 9, dir: 'ltr' },
+          { label: 'تحويل وارد', w: 10, dir: 'ltr' },
+          { label: 'مرتجع سليم', w: 10, dir: 'ltr' },
+          { label: 'مباع+بونص', w: 10, dir: 'ltr' },
+          { label: 'عينات', w: 8, dir: 'ltr' },
+          { label: 'إرجاع صادر', w: 10, dir: 'ltr' },
+          { label: 'الرصيد الحالي', w: 10, dir: 'ltr' },
+        ]),
+        rows,
+        summary: [
+          { label: 'عبوات العهدة الحالية', value: fmtInt(d.totals.balance) + ' عبوة', color: '#0f766e' },
+          { label: 'المباع + البونص', value: fmtInt(d.totals.sold) + ' عبوة', color: '#0284c7' },
+          { label: 'إرجاع للرئيسي', value: fmtInt(d.totals.transferredOut) + ' عبوة', color: '#d97706' },
+          { label: 'العهدة النقدية المتبقية', value: fmt(d.cash.custody,0) + ' ج.م', color: d.cash.custody>0 ? '#dc2626' : '#059669' },
         ]
       };
     }
@@ -7962,7 +8565,7 @@
   let _ACTIVE_WA_DOC = null;
   function resolveActiveDoc(kind, ref = '') {
     const baseDoc = buildDocModel(kind, ref);
-    const isFormalSingle = (kind === 'tax' || kind === 'sale' || kind === 'return' || kind === 'delivery');
+    const isFormalSingle = (kind === 'tax' || kind === 'sale' || kind === 'return' || kind === 'delivery' || kind === 'transfer' || kind === 'custody');
     const isLiveStatement = (kind === 'statement' && STATE.view === 'search' && STATE.searchCustomer === ref);
     return (!isFormalSingle && (kind === 'page' || isLiveStatement))
       ? captureActiveScreenModel(baseDoc, kind, ref)
@@ -8351,7 +8954,7 @@
             const rs = ob.repStock[r.name] || {};
             return `<div class="card" style="padding:14px;">
               <div class="row-flex between" style="margin-bottom:10px;">
-                <h3 class="card-title">مندوب: ${esc(r.name)}</h3>
+                <h3 class="card-title">مندوب: ${esc(r.name)} <span class="badge badge-primary">${esc(getRepWarehouse(r))}</span></h3>
                 <span class="badge ${c.custody>0?'badge-warn':'badge-ok'}">إجمالي العهدة الحالية: <span class="tabular">${fmt(c.custody)}</span> ج.م</span>
               </div>
               <div class="field" style="max-width:260px;margin-bottom:10px;">
@@ -8359,7 +8962,7 @@
                 <input type="number" step="0.01" value="${ob.repCash[r.name]||0}" oninput="DB.openingBalances.repCash['${esc(r.name).replace(/'/g,"\\'")}']=parseFloat(this.value)||0" />
               </div>
               <div class="grid grid-auto" style="gap:8px;">
-                ${DB.products.map(p => `<div class="field"><label>${esc(p.name)} (حالي: ${fmtInt((byWh[r.name]&&byWh[r.name][p.key])||0)})</label>
+                ${DB.products.map(p => `<div class="field"><label>${esc(p.name)} (حالي: ${fmtInt((byWh[getRepWarehouse(r)]&&byWh[getRepWarehouse(r)][p.key])||0)})</label>
                   <input type="number" step="1" value="${rs[p.key]||0}" oninput="if(!DB.openingBalances.repStock['${esc(r.name).replace(/'/g,"\\'")}'])DB.openingBalances.repStock['${esc(r.name).replace(/'/g,"\\'")}']={};DB.openingBalances.repStock['${esc(r.name).replace(/'/g,"\\'")}']['${p.key}']=parseFloat(this.value)||0" />
                 </div>`).join('')}
               </div>
@@ -8657,7 +9260,7 @@
     const date = r ? r.date : todayStr();
     const cond = r ? (r.condition || 'good') : 'good';
     const whs = getStockWarehouses();
-    const curWh = r ? (r.warehouse || 'الرئيسي') : 'الرئيسي';
+    const curWh = r ? resolveWarehouseKey(r.warehouse || 'الرئيسي') : 'الرئيسي';
     const body = `
       <form onsubmit="return false;" class="grid" style="gap:12px;">
         <div class="grid grid-3">
@@ -8821,7 +9424,7 @@
     if (!customer) { toast('من فضلك أدخل اسم العميل أو الصيدلية'); return; }
     const date = document.getElementById('rf_date')?.value || todayStr();
     const condition = document.querySelector('input[name="rf_cond"]:checked')?.value || 'good';
-    const warehouse = condition === 'good' ? ((document.getElementById('rf_warehouse')?.value || 'الرئيسي').trim() || 'الرئيسي') : '';
+    const warehouse = condition === 'good' ? resolveWarehouseKey(document.getElementById('rf_warehouse')?.value || 'الرئيسي') : '';
     const items = {};
     let totalQty = 0;
     for (const p of DB.products) {
@@ -9714,8 +10317,9 @@ end $$;
 
   function ensureRecordIds() {
     if (!DB) return;
-    ['manufactured','repDeliveries','samples'].forEach(t => {
-      (DB.stockMovements[t] || []).forEach((r, i) => { if (!r.id) r.id = `${t[0]}_${i+1}`; });
+    ensureStockMovementsShape();
+    ['manufactured','repDeliveries','repTransfers','samples'].forEach(t => {
+      (DB.stockMovements[t] || []).forEach((r, i) => { if (!r.id) r.id = `${t==='repTransfers'?'tr':t[0]}_${i+1}`; });
     });
     (DB.costHistory || []).forEach((r, i) => { if (!r.id) r.id = `ch_${i+1}`; });
     (DB.priceHistory || []).forEach((r, i) => { if (!r.id) r.id = `ph_${i+1}`; });
@@ -9874,6 +10478,7 @@ end $$;
       priceHistory: DB.priceHistory,
       stock_manufactured: DB.stockMovements.manufactured,
       stock_repDeliveries: DB.stockMovements.repDeliveries,
+      stock_repTransfers: DB.stockMovements.repTransfers,
       stock_samples: DB.stockMovements.samples,
     };
     if (collection in mapArr) {
@@ -10015,7 +10620,9 @@ end $$;
     pushArr('costHistory', DB.costHistory);
     pushArr('priceHistory', DB.priceHistory);
     pushArr('stock_manufactured', DB.stockMovements.manufactured || []);
+    ensureStockMovementsShape();
     pushArr('stock_repDeliveries', DB.stockMovements.repDeliveries || []);
+    pushArr('stock_repTransfers', DB.stockMovements.repTransfers || []);
     pushArr('stock_samples', DB.stockMovements.samples || []);
     (DB.recipes || []).forEach(r => all.push({ collection: 'recipes', record_id: r.productKey, data: r, deleted: false, updated_at: nowIso }));
     all.push({ collection: 'settings', record_id: 'meta', data: DB.meta, deleted: false, updated_at: nowIso });
